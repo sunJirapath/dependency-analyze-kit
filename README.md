@@ -27,8 +27,10 @@ Background and design decisions: [docs/research.md](docs/research.md). ตรว
 
 ### Install
 
-Latest version: **0.1.0**, available on Maven Central. Group `io.github.sunjirapath`, artifacts
-`dependency-analyze-kit-maven-plugin` and `dependency-analyze-kit-spring-probe`.
+Latest release: **0.1.0**, available on Maven Central. Group `io.github.sunjirapath`, artifacts
+`dependency-analyze-kit-maven-plugin` and `dependency-analyze-kit-spring-probe`. 0.1.0 has no Gradle plugin.
+This README describes `main` (`0.2.0-SNAPSHOT`, not released yet), which differs from 0.1.0: the Gradle plugin, a
+versioned `report.json`, per-module report paths in a reactor, and a stricter `failOnUnused`.
 
 **Tested:** Java 17 and 21; Maven 3.9+ (CI also runs Maven 4.0.0-rc-7); Spring Boot 3.5.16 (Maven and Gradle),
 4.0.8 (Gradle), and 4.1.1 (Maven). Spring Boot 2.x, 3.0-3.4, other 3.5 patch versions, and other 4.x versions are not claimed.
@@ -69,22 +71,30 @@ CI exercises Gradle **9.8.1** on Linux / Java 21. Compiled against Gradle API **
 The minimum supported Gradle version is not established; compilation against 8.11.1 is not a compatibility test.
 Other wrappers and Gradle operating systems remain unverified. Use the CI version for the tested setup.
 
-Apply the plugin from a buildscript dependency, then add the probe to the test classpath. Use the same released version for both artifacts. The plugin runs
+The Gradle plugin is not on Maven Central yet: it first ships with **0.2.0**, which is unreleased. Until then, build
+`main` with `mvn install -DskipTests -Dinvoker.skip=true`, add `mavenLocal()` to the buildscript and project
+repositories, and use `0.2.0-SNAPSHOT` for both artifacts below. The plugin is applied from the buildscript classpath
+only: no plugin marker artifact is published, so a `plugins { id("io.github.sunjirapath.dependency-analyze-kit") }`
+block cannot resolve it.
+
+Apply the plugin from a buildscript dependency, then add the probe to the test classpath. Use the same version for both artifacts. The plugin runs
 `dependencyAnalyzeKit` as part of `check`, enables the probe for Gradle test tasks, and writes
 `build/dependency-analyze-kit/report.json`.
 
 ```kotlin
 buildscript {
-    repositories { mavenCentral() }
+    repositories { mavenLocal(); mavenCentral() } // mavenLocal() until 0.2.0 is on Maven Central
     dependencies {
-        classpath("io.github.sunjirapath:dependency-analyze-kit-gradle-plugin:<version>")
+        classpath("io.github.sunjirapath:dependency-analyze-kit-gradle-plugin:0.2.0-SNAPSHOT")
     }
 }
 
 apply(plugin = "io.github.sunjirapath.dependency-analyze-kit")
 
+repositories { mavenLocal(); mavenCentral() }
+
 dependencies {
-    testImplementation("io.github.sunjirapath:dependency-analyze-kit-spring-probe:<version>")
+    testImplementation("io.github.sunjirapath:dependency-analyze-kit-spring-probe:0.2.0-SNAPSHOT")
 }
 
 extensions.configure<io.github.sunjirapath.dak.gradle.DakExtension>("dak") {
@@ -466,8 +476,9 @@ the documented failure policy (unused **or incomplete** analysis), and truncated
 Precision failures print the dependency, module and escaped build-output tail. Missing offline artifacts or
 external services are failures, not successful validations. Real-project results were observed on one Windows host: all 5 Maven and 2 Gradle projects passed, and the Boot 2.0.3 control failed closed as intended; Gradle took about 38 minutes.
 
-Security regression tests with `FINDING` comments are deliberately active and failing pending design fixes.
-Symlink attack tests were skipped on Windows (2 skipped); they still need a host permitted to create symlinks, such as Linux CI. The verifier passed on one Windows host; the 7 security tests remain deliberately active and failing pending design fixes.
+All security regression tests are active and pass; none is expected to fail. Tests that need symbolic links skip
+themselves on a host that cannot create them (on Windows without that privilege: 3 in core, 1 in spring-probe and
+2 in the Gradle plugin), so they need a host permitted to create symlinks, such as Linux CI. The verifier passed on one Windows host.
 Harness-only checks can be run separately with `python -m unittest discover -s scripts -p 'test_*.py'`;
 they launch no external builds. The real Gradle cases also check configuration-cache reuse, stale probe
 rejection, and whether a hostile output directory lets `dakClean` delete unrelated data inside the temp tree.
@@ -510,8 +521,11 @@ Maven และ Gradle plugins สำหรับหา dependency ที่ไ�
 
 ### ติดตั้ง
 
-เวอร์ชันล่าสุด **0.1.0** บน Maven Central: `io.github.sunjirapath:dependency-analyze-kit-maven-plugin:0.1.0`
+release ล่าสุด **0.1.0** บน Maven Central: `io.github.sunjirapath:dependency-analyze-kit-maven-plugin:0.1.0`
 และ `io.github.sunjirapath:dependency-analyze-kit-spring-probe:0.1.0` (ใส่เป็น `test` scope) ดูตัวอย่าง XML ที่ [Install](#install)
+0.1.0 ยังไม่มี Gradle plugin; README นี้อธิบาย `main` (`0.2.0-SNAPSHOT` ยังไม่ release) ซึ่งต่างจาก 0.1.0 Gradle plugin จะออกครั้งแรกใน 0.2.0
+ระหว่างนี้ให้ build `main` ด้วย `mvn install -DskipTests -Dinvoker.skip=true` แล้วใช้ `mavenLocal()` กับ `0.2.0-SNAPSHOT`
+และ apply ผ่าน buildscript classpath เท่านั้น (ไม่มี plugin marker จึงใช้บล็อก `plugins { id(...) }` ไม่ได้)
 
 **เวอร์ชันที่ทดสอบ:** Java 17 และ 21, Maven 3.9 ขึ้นไป (ทดสอบ Maven 4.0.0-rc-7 ใน CI ด้วย), Spring Boot 3.5.16 (Maven และ Gradle), 4.0.8 (Gradle) และ 4.1.1 (Maven) ไม่ได้อ้างว่ารองรับ Spring Boot 2.x, 3.0-3.4, patch version อื่นของ 3.5 หรือ version อื่นของ 4.x
 ต้องมี `@SpringBootTest` อย่างน้อยหนึ่งตัว

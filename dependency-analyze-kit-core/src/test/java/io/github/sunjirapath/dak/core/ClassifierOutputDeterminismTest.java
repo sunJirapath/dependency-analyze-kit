@@ -25,7 +25,8 @@ class ClassifierOutputDeterminismTest {
     private static final Map<ArtifactId, ArtifactId> OWNERS = Map.of(LIB, LIB, A, LIB, Z, LIB);
     private final Classifier classifier = new Classifier(List.of(), List.of("example:IMAGE-client"));
 
-    // FINDING: Bytecode summary selects insertion-order evidence, changing report bytes when the artifact map is permuted.
+    // Regression (fixed in #19): the bytecode summary picked insertion-order evidence, so permuting the artifact map
+    // changed the report bytes.
     @Test void transitiveBytecodeMapPermutationPreservesCanonicalReport() throws Exception {
         Map<ArtifactId, List<String>> forward = new LinkedHashMap<>();
         forward.put(A, List.of("example.A"));
@@ -40,7 +41,7 @@ class ClassifierOutputDeterminismTest {
         assertArrayEquals(bytes(first), bytes(second));
     }
 
-    // FINDING: Unmatched auto-configuration summary depends on probe order despite identical evidence.
+    // Regression (fixed in #19): the unmatched auto-configuration summary depended on probe order.
     @Test void unmatchedProbePermutationPreservesCanonicalReport() throws Exception {
         ProbeReport a = full(List.of(new ProbeReport.AutoConfig("example.AConfig", false, Set.of(LIB), List.of("absent"))));
         ProbeReport z = new ProbeReport("other", true, List.of(),
@@ -52,7 +53,8 @@ class ClassifierOutputDeterminismTest {
         assertEquals(Reports.json(first, List.of(a, z), List.of()), Reports.json(second, List.of(z, a), List.of()));
     }
 
-    // FINDING: Side-effect auto-configuration summary selects the first matched configuration rather than a canonical one.
+    // Regression (fixed in #19): the side-effect auto-configuration summary named the first matched configuration
+    // rather than a canonical one.
     @Test void matchedAutoConfigPermutationPreservesCanonicalReport() throws Exception {
         var a = new ProbeReport.AutoConfig("example.AConfig", true, Set.of(LIB), List.of());
         var z = new ProbeReport.AutoConfig("example.ZConfig", true, Set.of(LIB), List.of());
