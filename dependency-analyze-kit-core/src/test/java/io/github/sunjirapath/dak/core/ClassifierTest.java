@@ -746,6 +746,114 @@ class ClassifierTest {
         assertEquals(Verdict.UNKNOWN, run(Map.of(), factoryProbe).get(LANG3).verdict());
     }
 
+    @Test
+    void startupBeanCreditsTheBeansItInjects() {
+        // a library runner nobody injects still runs at startup, and so do the beans it injects
+        var probe = context("app", null, List.of(
+                new ProbeReport.Bean("runner", "example.Runner", Set.of(LANG3), null, List.of("redisTemplate"), true),
+                bean("redisTemplate", "example.RedisTemplate", null, List.of(), DATA_REDIS)));
+        Map<ArtifactId, Result> results = run(Map.of(), probe);
+        assertEquals(Verdict.USED_BEAN, results.get(LANG3).verdict());
+        assertEquals(Verdict.USED_BEAN, results.get(REDIS).verdict());
+        assertEquals("bean 'redisTemplate' (example.RedisTemplate) used by startup bean 'runner'",
+                results.get(REDIS).summary());
+    }
+
+    @Test
+    void startupWitnessDoesNotDependOnBeanOrder() {
+        var a = new ProbeReport.Bean("a-runner", "example.A", Set.of(LANG3), null, List.of("redisTemplate"), true);
+        var b = new ProbeReport.Bean("b-runner", "example.B", Set.of(LANG3), null, List.of("redisTemplate"), true);
+        var redis = bean("redisTemplate", "example.RedisTemplate", null, List.of(), DATA_REDIS);
+        for (var beans : List.of(List.of(a, b, redis), List.of(redis, b, a))) {
+            assertEquals("bean 'redisTemplate' (example.RedisTemplate) used by startup bean 'a-runner'",
+                    run(Map.of(), context("app", null, beans)).get(REDIS).summary());
+        }
+    }
+
+    @Test
+    void projectConsumerStaysTheWitnessWhenAStartupBeanAlsoInjects() {
+        var probe = context("app", null, List.of(
+                new ProbeReport.Bean("runner", "example.Runner", Set.of(LANG3), null, List.of("redisTemplate"), true),
+                bean("redisTemplate", "example.RedisTemplate", null, List.of(), DATA_REDIS),
+                bean("zApp", "demo.App", null, List.of("redisTemplate"), ArtifactId.PROJECT)));
+        assertEquals("bean 'redisTemplate' (example.RedisTemplate) used by project bean 'zApp'",
+                run(Map.of(), probe).get(REDIS).summary());
+    }
+
+    @Test
+    void unmappedBeanReachedAtStartupDowngrades() {
+        var probe = context("app", null, List.of(
+                new ProbeReport.Bean("runner", "example.Runner", Set.of(LANG3), null, List.of("foreign"), true),
+                new ProbeReport.Bean("foreign", "example.Foreign", Set.of(), null, List.of(), Set.of("/foreign.jar"), false)));
+        Result result = run(Map.of(), probe).get(REDIS);
+        assertEquals(Verdict.UNKNOWN, result.verdict());
+        assertEquals("incomplete dependency analysis; retain dependency", result.summary());
+    }
+
+    @Test
+    void jdbcStarterThatNothingUsesIsStillReportedUnused() {
+        // a DataSource and a JdbcTemplate built by auto-configuration, with no project, startup or migration consumer
+        ArtifactId jdbc = id("org.springframework.boot:spring-boot-starter-jdbc");
+        ArtifactId hikari = id("com.zaxxer:HikariCP");
+        ArtifactId springJdbc = id("org.springframework:spring-jdbc");
+        var owners = Classifier.owners(Map.of(jdbc, Set.of(hikari, springJdbc)), Set.of());
+        var probe = context("app", null, List.of(
+                bean("app", "demo.App", null, List.of(), ArtifactId.PROJECT),
+                bean("dataSource", "com.zaxxer.hikari.HikariDataSource", null, List.of(), hikari),
+                bean("jdbcTemplate", "org.springframework.jdbc.core.JdbcTemplate", null, List.of("dataSource"),
+                        springJdbc)));
+        Result result = classifier.classify(List.of(new Declared(jdbc, "compile")), owners, Map.of(), List.of(probe))
+                .get(0);
+        assertEquals(Verdict.UNUSED_CANDIDATE, result.verdict());
+    }
+
+    @Test
+    void migrationKeepsTheJdbcStarterItsDataSourceComesFrom() {
+        ArtifactId jdbc = id("org.springframework.boot:spring-boot-starter-jdbc");
+        ArtifactId hikari = id("com.zaxxer:HikariCP");
+        ArtifactId flyway = id("org.flywaydb:flyway-core");
+        var owners = Classifier.owners(Map.of(jdbc, Set.of(hikari), flyway, Set.of()), Set.of());
+        var declared = List.of(new Declared(jdbc, "compile"), new Declared(flyway, "compile"));
+        for (boolean migration : List.of(true, false)) {
+            // the probe links a migration bean to every DataSource, so the edge is there either way
+            var probe = context("app", null, List.of(
+                    bean("app", "demo.App", null, List.of(), ArtifactId.PROJECT),
+                    new ProbeReport.Bean("flyway", "org.flywaydb.core.Flyway", Set.of(flyway), null,
+                            List.of("dataSource"), Set.of(), false, migration),
+                    bean("dataSource", "com.zaxxer.hikari.HikariDataSource", null, List.of(), hikari)));
+            Map<ArtifactId, Result> results = byId(classifier.classify(declared, owners, Map.of(), List.of(probe)));
+            if (migration) {
+                assertEquals(Verdict.USED_BEAN, results.get(jdbc).verdict());
+                assertEquals("bean 'dataSource' (com.zaxxer.hikari.HikariDataSource) used by startup bean 'flyway'",
+                        results.get(jdbc).summary());
+            } else {
+                assertEquals(Verdict.UNUSED_CANDIDATE, results.get(jdbc).verdict());
+            }
+            // the migration bean itself is not credited: flyway-core keeps its built-in review note
+            assertEquals(Verdict.IGNORED, results.get(flyway).verdict());
+            assertTrue(results.get(flyway).summary().contains("startup migrations"), results.get(flyway).summary());
+        }
+    }
+
+    @Test
+    void migrationReachedByAProjectBeanKeepsTheProjectWitness() {
+        ArtifactId jdbc = id("org.springframework.boot:spring-boot-starter-jdbc");
+        ArtifactId hikari = id("com.zaxxer:HikariCP");
+        ArtifactId liquibase = id("org.liquibase:liquibase-core");
+        var owners = Classifier.owners(Map.of(jdbc, Set.of(hikari), liquibase, Set.of()), Set.of());
+        var probe = context("app", null, List.of(
+                bean("app", "demo.App", null, List.of("liquibase"), ArtifactId.PROJECT),
+                new ProbeReport.Bean("liquibase", "liquibase.integration.spring.SpringLiquibase", Set.of(liquibase),
+                        null, List.of("dataSource"), Set.of(), false, true),
+                bean("dataSource", "com.zaxxer.hikari.HikariDataSource", null, List.of(), hikari)));
+        Map<ArtifactId, Result> results = byId(classifier.classify(
+                List.of(new Declared(jdbc, "compile"), new Declared(liquibase, "compile")), owners, Map.of(),
+                List.of(probe)));
+        assertEquals("bean 'dataSource' (com.zaxxer.hikari.HikariDataSource) used by project bean 'app'",
+                results.get(jdbc).summary());
+        assertEquals(Verdict.USED_BEAN, results.get(liquibase).verdict());
+    }
+
     private static Map<ArtifactId, Result> byId(List<Result> results) {
         return results.stream().collect(java.util.stream.Collectors.toMap(Result::dependency, r -> r));
     }

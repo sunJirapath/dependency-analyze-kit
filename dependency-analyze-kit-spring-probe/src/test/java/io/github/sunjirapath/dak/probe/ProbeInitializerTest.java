@@ -89,6 +89,69 @@ class ProbeInitializerTest {
         }
     }
 
+    @Test
+    void migrationBeansAreMarkedAndLinkedToEveryDataSource(@TempDir Path dir) throws Exception {
+        String json = capture(dir, null, context -> {
+            context.registerBean("dataSource", StubDataSource.class);
+            var lazy = new org.springframework.beans.factory.support.RootBeanDefinition(StubDataSource.class);
+            lazy.setLazyInit(true);
+            context.registerBeanDefinition("lazyDataSource", lazy);
+            // Spring already records the depends-on edge: it must not be listed twice
+            context.registerBean("flyway", org.flywaydb.core.Flyway.class, bd -> bd.setDependsOn("dataSource"));
+            context.registerBean("liquibase", liquibase.integration.spring.SpringLiquibase.class);
+            context.registerBean("closingLiquibase", org.springframework.dakfixture.ClosingSpringLiquibase.class);
+            context.registerBean("service", Object.class);
+        });
+        for (String name : new String[]{"flyway", "liquibase", "closingLiquibase"}) {
+            String bean = beanJson(json, name);
+            assertTrue(bean.contains("\"migration\":true"), bean);
+            assertTrue(bean.contains("\"dependencies\":[\"dataSource\",\"lazyDataSource\"]"), bean);
+            assertFalse(bean.contains("\"sideEffect\""), bean);
+        }
+        for (String name : new String[]{"dataSource", "lazyDataSource", "service"}) {
+            String bean = beanJson(json, name);
+            assertFalse(bean.contains("\"migration\""), bean);
+            assertTrue(bean.contains("\"dependencies\":[]"), bean);
+        }
+    }
+
+    @Test
+    void migrationCaptureDoesNotInstantiateLazyDataSources(@TempDir Path dir) throws Exception {
+        String enabled = System.getProperty("dak.enabled");
+        String output = System.getProperty("dak.outputDirectory");
+        try {
+            System.setProperty("dak.enabled", "true");
+            System.setProperty("dak.outputDirectory", dir.toString());
+            try (GenericApplicationContext context = new GenericApplicationContext()) {
+                var lazy = new org.springframework.beans.factory.support.RootBeanDefinition(StubDataSource.class);
+                lazy.setLazyInit(true);
+                context.registerBeanDefinition("lazyDataSource", lazy);
+                context.registerBean("flyway", org.flywaydb.core.Flyway.class);
+                new ProbeInitializer().initialize(context);
+                context.refresh();
+                assertFalse(context.getBeanFactory().containsSingleton("lazyDataSource"));
+            }
+        } finally {
+            restore("dak.enabled", enabled);
+            restore("dak.outputDirectory", output);
+        }
+    }
+
+    /** A DataSource that is never used: only its type matters to the probe. */
+    public static class StubDataSource implements javax.sql.DataSource {
+        @Override public java.sql.Connection getConnection() { throw new UnsupportedOperationException(); }
+        @Override public java.sql.Connection getConnection(String user, String password) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public java.io.PrintWriter getLogWriter() { return null; }
+        @Override public void setLogWriter(java.io.PrintWriter out) {}
+        @Override public void setLoginTimeout(int seconds) {}
+        @Override public int getLoginTimeout() { return 0; }
+        @Override public java.util.logging.Logger getParentLogger() { return java.util.logging.Logger.getGlobal(); }
+        @Override public <T> T unwrap(Class<T> iface) { throw new UnsupportedOperationException(); }
+        @Override public boolean isWrapperFor(Class<?> iface) { return false; }
+    }
+
     private static String beanJson(String json, String name) {
         int start = json.indexOf("\"name\":\"" + name + "\"");
         assertTrue(start >= 0, json);

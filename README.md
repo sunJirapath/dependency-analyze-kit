@@ -203,7 +203,7 @@ previously captured files/logs may contain raw messages.
 | Verdict | Meaning | What to do |
 |---|---|---|
 | `USED_BYTECODE` | Project classes reference the dependency's jar, or a jar only it brings in. | Keep it. |
-| `USED_BEAN` | A bean from it (or from a jar only it brings in) is injected into your beans, or is a non-framework startup runner/listener. | Keep it. |
+| `USED_BEAN` | A bean from it (or from a jar only it brings in) is injected into your beans, is a non-framework startup runner/listener, or is injected into one of those or into a Flyway/Liquibase migration. | Keep it. |
 | `USED_AUTOCONFIG` | One of its auto-configurations matched, and it is a side-effect starter: actuator, security, template engines, web-services, cache, validation, AOP/AspectJ, Resilience4j, Spring Cloud Stream binders, Micrometer registries and tracing bridges, OpenTelemetry, OAuth2 resource server, springdoc, H2 console, properties migrator, Jackson XML/Kotlin modules, Jetty HTTP/2, Caffeine and Feign HTTP clients, plus your `sideEffectStarters`. | Keep it. |
 | `UNUSED_CANDIDATE` | No usage evidence or retention rule applies, in at least one full (non-slice) test context. This is a candidate, not proof. | Review it before removal, then run the tests. Reflection-only use needs `ignored` (see [Known gaps](#known-gaps)). |
 | `IGNORED` | It would be unused or unknown, but it is on the built-in or configured ignore list. | Nothing. |
@@ -360,8 +360,12 @@ configuration change is needed for custom Maven build directories.
   and `META-INF/spring/*.imports` also retain it unless the probe has matched or unmatched auto-config evidence for
   that artifact. Transitive jars do not trigger this rule for their owner. Unreadable or unsafe declared jars retain too.
 - **Startup runners/listeners count as usage.** Beans implementing `ApplicationRunner`, `CommandLineRunner` or
-  `ApplicationListener` credit their artifacts even without an injection consumer. Beans whose class names start
-  with `org.springframework.` and beans implementing only `Lifecycle`/`SmartLifecycle` do not trigger this rule.
+  `ApplicationListener` credit their artifacts even without an injection consumer, and so do the beans injected
+  into them (`used by startup bean '...'`). Beans whose class names start with `org.springframework.` and beans
+  implementing only `Lifecycle`/`SmartLifecycle` do not trigger this rule. Spring records no dependency for a bean
+  taken through an `ObjectProvider`, so the probe links each Flyway/Liquibase bean to every `DataSource` bean itself;
+  other `ObjectProvider`-only consumers, `SmartLifecycle` beans, `@Scheduled`/`@EventListener` methods and a
+  `DataSource` whose type is unknown until it is created are still not followed.
 - **Scope and location limits retain dependencies.** Test/provided declarations never become `UNUSED_CANDIDATE`;
   runtime declarations remain reportable. An unresolved location on a reached dependency bean, project-module root
   or factory-product root makes otherwise unused dependencies `UNKNOWN`. Unreached probe-only beans do not.
@@ -372,7 +376,9 @@ configuration change is needed for custom Maven build directories.
 - **Startup migrations need manual review.** `flyway-core`, `liquibase-core`, `spring-boot-starter-flyway` and
   `spring-boot-starter-liquibase` are conservatively ignored when no stronger usage evidence exists. They can
   perform migrations without an application bean consumer. This suppression does not prove a migration ran;
-  inspect migration resources and test the migrated schema before removing them.
+  inspect migration resources and test the migrated schema before removing them. The JDBC starter that supplies the
+  migration's `DataSource` is credited through the migration (`USED_BEAN`, `used by startup bean 'flyway'`), so a
+  migration-only service needs no `ignored` entry for it.
 - **Evidence covers only what your tests exercised.** Conditions depend on profiles and properties. Run the build
   once per profile; merging results across runs is not supported. Lazy and prototype beans that no test created
   have no dependency edges.
@@ -415,7 +421,7 @@ The Maven integration tests use Boot 3.5.16, plus one on Boot 4.1.1:
 | `no-probe` | Stale reports are rejected; missing evidence is `UNKNOWN` and the gate fails. |
 | `missing-probe` | Absent evidence fails the gate even when all dependencies are ignored. |
 | `shared-reactor-output` | Two applications share an absolute probe directory; the skipped module rejects the other's evidence and reports stay separate. |
-| `flyway-migration` / `liquibase-migration` | Startup migrations create a schema without application bean consumers; the migration dependency is retained. |
+| `flyway-migration` / `liquibase-migration` | Startup migrations create a schema without application bean consumers; the migration dependency is retained and the JDBC starter is `USED_BEAN` through the migration, with `failOnUnused` on. |
 | `fail-on-unused` | `failOnUnused` and `ignored`. |
 | `multi-module` | A reactor sibling dependency. |
 
@@ -526,7 +532,7 @@ probe จะทำงานเฉพาะเมื่อใส่ `-Ddak.enable
 | ผล | ความหมาย | ควรทำอะไร |
 |---|---|---|
 | `USED_BYTECODE` | โค้ดในโปรเจกต์อ้างถึง jar ของมัน หรือ jar ที่มันดึงเข้ามาแต่เพียงผู้เดียว | เก็บไว้ |
-| `USED_BEAN` | bean จากมันถูก inject เข้า bean ของโปรเจกต์ หรือเป็น startup runner/listener ที่ไม่ใช่คลาสภายใน Spring | เก็บไว้ |
+| `USED_BEAN` | bean จากมันถูก inject เข้า bean ของโปรเจกต์ เป็น startup runner/listener ที่ไม่ใช่คลาสภายใน Spring หรือถูก inject เข้า runner/listener นั้นหรือ migration ของ Flyway/Liquibase | เก็บไว้ |
 | `USED_AUTOCONFIG` | auto-config ของมัน match และเป็น starter ที่ทำงานด้วยตัวเอง (actuator, security, template engine, cache, validation, AOP, Resilience4j, Micrometer registry ฯลฯ) | เก็บไว้ |
 | `UNUSED_CANDIDATE` | ไม่พบหลักฐานการใช้หรือกฎให้เก็บไว้ ใน test context เต็มอย่างน้อยหนึ่งตัว ยังไม่ใช่ข้อพิสูจน์ว่าไม่ใช้ | ตรวจสอบก่อนลบแล้วรันเทสต์ การใช้ผ่าน reflection อย่างเดียวต้องใส่ใน `ignored` |
 | `IGNORED` | อยู่ใน ignore list (เช่น JDBC driver, logging backend) | ไม่ต้องทำอะไร |
@@ -538,7 +544,9 @@ auto-config ที่ match อย่างเดียว **ไม่นับ*
 
 - jar ของ dependency ที่ประกาศเองซึ่งมี `META-INF/services/*` ที่ไม่ว่างจะถูกเก็บไว้ เช่นเดียวกับ `spring.factories`/`spring/*.imports`
   ที่ยังไม่มีหลักฐาน auto-config matched/unmatched; ไม่ใช้กฎนี้กับ jar ทางอ้อม และ jar ที่อ่านไม่ได้จะถูกเก็บไว้
-- startup runner/listener ที่ไม่ใช่คลาสภายใน Spring นับว่าใช้ แม้ไม่มี bean อื่น inject; ไม่รวม Lifecycle/SmartLifecycle อย่างเดียว
+- startup runner/listener ที่ไม่ใช่คลาสภายใน Spring นับว่าใช้ แม้ไม่มี bean อื่น inject และ bean ที่ถูก inject เข้าไปก็นับด้วย;
+  ไม่รวม Lifecycle/SmartLifecycle อย่างเดียว probe เชื่อม bean ของ Flyway/Liquibase กับ `DataSource` ทุกตัวให้ เพราะ Spring
+  ไม่บันทึกการรับผ่าน `ObjectProvider` ดังนั้น JDBC starter ของ service ที่มีแค่ migration จึงเป็น `USED_BEAN` โดยไม่ต้องใส่ `ignored`
 - scope test/provided ไม่เป็น `UNUSED_CANDIDATE` แต่ runtime ยังรายงานได้; location ที่แมปไม่ได้ของ bean ที่เข้าถึงจากโปรเจกต์ทำให้เก็บไว้
   ส่วน bean ที่ไม่ถูกเข้าถึงไม่กระทบ dependency อื่น
 - reflection หรือ template อย่างเดียวยังต้องใส่ `ignored`; `UNUSED_CANDIDATE` เป็นเพียงตัวเลือกให้ตรวจ ไม่ใช่ข้อพิสูจน์ว่าไม่ใช้

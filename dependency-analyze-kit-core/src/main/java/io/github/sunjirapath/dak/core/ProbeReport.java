@@ -33,16 +33,28 @@ public record ProbeReport(String id, boolean fullAutoConfig, List<String> profil
     /** A condition-report source: an auto-configuration (or other conditional) class. */
     public record AutoConfig(String name, boolean matched, Set<ArtifactId> artifacts, List<String> messages) {}
 
-    /** A bean definition: the artifacts its classes came from and the beans injected into it. */
+    /**
+     * A bean definition: the artifacts its classes came from and the beans injected into it.
+     *
+     * @param sideEffect a non-framework startup runner or listener
+     * @param migration  a Flyway or Liquibase bean: it runs at startup, and the probe links it to every
+     *                   {@code DataSource} because it takes one through an {@code ObjectProvider}, which Spring
+     *                   does not record as a dependency
+     */
     public record Bean(String name, String type, Set<ArtifactId> artifacts, String factoryBean, List<String> dependencies,
-                       Set<String> unmappedLocations, boolean sideEffect) {
+                       Set<String> unmappedLocations, boolean sideEffect, boolean migration) {
         public Bean(String name, String type, Set<ArtifactId> artifacts, String factoryBean, List<String> dependencies) {
-            this(name, type, artifacts, factoryBean, dependencies, Set.of(), false);
+            this(name, type, artifacts, factoryBean, dependencies, Set.of(), false, false);
         }
 
         public Bean(String name, String type, Set<ArtifactId> artifacts, String factoryBean, List<String> dependencies,
                     boolean sideEffect) {
-            this(name, type, artifacts, factoryBean, dependencies, Set.of(), sideEffect);
+            this(name, type, artifacts, factoryBean, dependencies, Set.of(), sideEffect, false);
+        }
+
+        public Bean(String name, String type, Set<ArtifactId> artifacts, String factoryBean, List<String> dependencies,
+                    Set<String> unmappedLocations, boolean sideEffect) {
+            this(name, type, artifacts, factoryBean, dependencies, unmappedLocations, sideEffect, false);
         }
     }
 
@@ -125,7 +137,8 @@ public record ProbeReport(String id, boolean fullAutoConfig, List<String> profil
                             Located locations = artifacts(b.get("locations"), locate);
                             return new Bean((String) b.get("name"), (String) b.get("type"),
                                     locations.artifacts(), (String) b.get("factoryBean"), strings(b.get("dependencies")),
-                                    locations.unmappedLocations(), Boolean.TRUE.equals(b.get("sideEffect")));
+                                    locations.unmappedLocations(), Boolean.TRUE.equals(b.get("sideEffect")),
+                                    Boolean.TRUE.equals(b.get("migration")));
                         })
                         .toList(), (String) m.get("contextKey"), (String) m.get("parentContextKey"),
                 (String) m.get("projectDirectory"),

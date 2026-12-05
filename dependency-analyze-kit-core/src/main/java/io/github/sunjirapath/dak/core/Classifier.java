@@ -452,7 +452,64 @@ public final class Classifier {
                         "bean '" + group.name() + "' (" + bean.type() + ") used by project bean '" + witness.name() + "'"));
             }
         });
+        startupEvidence(probes, found, owner, contextsByKey, beans, reachedFrom.keySet(), rootOrder, problems);
         return List.copyOf(problems);
+    }
+
+    /**
+     * Startup beans (runners, listeners, migrations) run although nothing injects them, so the beans they inject are
+     * used too: a Flyway- or Liquibase-only service still needs its {@code DataSource}. Beans a project bean already
+     * reaches keep that witness. The startup beans themselves are not credited here: runners and listeners credit
+     * their own artifact above, and migration libraries keep their review note.
+     */
+    private static void startupEvidence(List<ProbeReport> probes, Map<ArtifactId, Set<Evidence>> found,
+                                        Map<ArtifactId, ArtifactId> owner, Map<String, List<Integer>> contextsByKey,
+                                        Map<BeanKey, ProbeReport.Bean> beans, Set<BeanKey> projectReached,
+                                        Comparator<BeanKey> order, Set<String> problems) {
+        Set<BeanKey> seeds = new LinkedHashSet<>();
+        beans.forEach((key, bean) -> {
+            if ((bean.sideEffect() || bean.migration()) && !projectReached.contains(key)) {
+                seeds.add(key);
+            }
+        });
+        Map<BeanKey, BeanKey> reachedFrom = new LinkedHashMap<>();
+        Deque<BeanKey> queue = new ArrayDeque<>();
+        seeds.forEach(s -> { reachedFrom.put(s, s); queue.add(s); });
+        while (!queue.isEmpty()) {
+            BeanKey key = queue.poll();
+            for (String dep : beans.get(key).dependencies()) {
+                for (BeanKey dependency : resolveBeans(key.context(), dep, probes, contextsByKey, beans)) {
+                    if (projectReached.contains(dependency) || seeds.contains(dependency)) {
+                        continue;
+                    }
+                    BeanKey seed = reachedFrom.get(key);
+                    BeanKey previous = reachedFrom.get(dependency);
+                    if (previous == null || order.compare(seed, previous) < 0) {
+                        reachedFrom.put(dependency, seed);
+                        queue.add(dependency);
+                    }
+                }
+            }
+        }
+        Map<BeanGroup, BeanKey> witnesses = new HashMap<>();
+        reachedFrom.forEach((key, seed) -> {
+            if (!seeds.contains(key)) {
+                witnesses.merge(new BeanGroup(key.name(), beans.get(key).type()), seed,
+                        (a, b) -> order.compare(a, b) <= 0 ? a : b);
+            }
+        });
+        reachedFrom.forEach((key, seed) -> {
+            if (seeds.contains(key)) {
+                return;
+            }
+            ProbeReport.Bean bean = beans.get(key);
+            if (!bean.unmappedLocations().isEmpty()) {
+                problems.add("reached bean '" + bean.name() + "' loaded from an unresolved location; retain dependencies");
+            }
+            BeanGroup group = new BeanGroup(key.name(), bean.type());
+            credit(found, owner, bean.artifacts(), new Evidence(Kind.BEAN, "bean '" + group.name() + "' ("
+                    + bean.type() + ") used by startup bean '" + witnesses.get(group).name() + "'"));
+        });
     }
 
     private record BeanKey(int context, String name) {}

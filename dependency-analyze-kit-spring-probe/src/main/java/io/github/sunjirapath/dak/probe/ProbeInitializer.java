@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.beans.factory.BeanFactoryUtils;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -100,10 +101,12 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
             }
         }
         json.close(']').field("beans").open('[');
+        List<String> dataSources = null; // looked up once, and only when there is a migration bean
         for (String name : bf.getBeanDefinitionNames()) {
             Set<String> classes = new LinkedHashSet<>();
             String type = null;
             boolean sideEffect = false;
+            boolean migration = false;
             try {
                 Class<?> t = bf.getType(name, false);
                 if (t != null && Proxy.isProxyClass(t)) {
@@ -116,6 +119,8 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
                 }
                 sideEffect = t != null && !ClassUtils.getUserClass(t).getName().startsWith("org.springframework.")
                         && sideEffectType(t);
+                // no package filter: Boot's own SpringLiquibase subclass is a Spring class
+                migration = t != null && migrationType(t);
             } catch (Exception | LinkageError ignored) {
                 // ponytail: a type we cannot resolve contributes no evidence
             }
@@ -123,11 +128,23 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
             if (bd.getBeanClassName() != null) {
                 classes.add(bd.getBeanClassName());
             }
+            List<String> dependencies = new ArrayList<>(Arrays.asList(bf.getDependenciesForBean(name)));
+            if (migration) {
+                if (dataSources == null) {
+                    dataSources = dataSourceNames(bf, cl);
+                }
+                for (String dataSource : dataSources) {
+                    if (!dataSource.equals(name) && !dependencies.contains(dataSource)) {
+                        dependencies.add(dataSource);
+                    }
+                }
+            }
             json.open('{').field("name").str(name).field("type").str(type)
                     .field("locations").strs(locations(classes, cl))
                     .field("factoryBean").str(bd.getFactoryBeanName())
-                    .field("dependencies").strs(Arrays.asList(bf.getDependenciesForBean(name)));
+                    .field("dependencies").strs(dependencies);
             if (sideEffect) json.field("sideEffect").raw("true");
+            if (migration) json.field("migration").raw("true");
             json.close('}');
         }
         json.close(']').close('}');
@@ -159,6 +176,32 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
             if (sideEffectType(contract)) return true;
         }
         return sideEffectType(type.getSuperclass());
+    }
+
+    private static final Set<String> MIGRATION_TYPES =
+            Set.of("org.flywaydb.core.Flyway", "liquibase.integration.spring.SpringLiquibase");
+
+    /** Flyway and Liquibase entry points and their subclasses, matched by name like {@link #sideEffectType}. */
+    private static boolean migrationType(Class<?> type) {
+        for (Class<?> c = type; c != null; c = c.getSuperclass()) {
+            if (MIGRATION_TYPES.contains(c.getName())) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Every {@code DataSource} bean, sorted. Boot hands Flyway and Liquibase their DataSource through an
+     * {@code ObjectProvider}, which Spring does not record as a dependency, so a migration bean is linked to all of
+     * them, including a parent context's. Matched by definition only: lazy beans are not created.
+     */
+    private static List<String> dataSourceNames(ConfigurableListableBeanFactory bf, ClassLoader cl) {
+        try {
+            Class<?> dataSource = ClassUtils.forName("javax.sql.DataSource", cl);
+            return Arrays.stream(BeanFactoryUtils.beanNamesForTypeIncludingAncestors(bf, dataSource, true, false))
+                    .sorted().toList();
+        } catch (Exception | LinkageError e) {
+            return List.of();
+        }
     }
 
     /** Full auto-configuration (not a test slice): every registered auto-configuration was considered. */

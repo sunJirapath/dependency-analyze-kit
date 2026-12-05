@@ -18,7 +18,6 @@
     <groupId>@project.groupId@</groupId><artifactId>dependency-analyze-kit-maven-plugin</artifactId><version>@project.version@</version>
     <configuration>
       <failOnUnused>true</failOnUnused>
-      <ignored><ignored>org.springframework.boot:spring-boot-starter-jdbc</ignored></ignored>
     </configuration>
     <executions><execution><goals><goal>analyze</goal></goals></execution></executions>
   </plugin></plugins></build>
