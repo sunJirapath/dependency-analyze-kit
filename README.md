@@ -30,7 +30,8 @@ Background and design decisions: [docs/research.md](docs/research.md). ตรว
 Latest release: **0.1.0**, available on Maven Central. Group `io.github.sunjirapath`, artifacts
 `dependency-analyze-kit-maven-plugin` and `dependency-analyze-kit-spring-probe`. 0.1.0 has no Gradle plugin.
 This README describes `main` (`0.2.0-SNAPSHOT`, not released yet), which differs from 0.1.0: the Gradle plugin, a
-versioned `report.json`, per-module report paths in a reactor, and a stricter `failOnUnused`.
+versioned `report.json`, per-module report paths in a reactor, and a stricter `failOnUnused`. Upgrade notes are in
+[CHANGELOG.md](CHANGELOG.md).
 
 **Tested:** Java 17 and 21; Maven 3.9+ (CI also runs Maven 4.0.0-rc-7); Spring Boot 3.5.16 (Maven and Gradle),
 4.0.8 (Gradle), and 4.1.1 (Maven). Spring Boot 2.x, 3.0-3.4, other 3.5 patch versions, and other 4.x versions are not claimed.
@@ -555,7 +556,7 @@ Maven และ Gradle plugins สำหรับหา dependency ที่ไ�
 
 release ล่าสุด **0.1.0** บน Maven Central: `io.github.sunjirapath:dependency-analyze-kit-maven-plugin:0.1.0`
 และ `io.github.sunjirapath:dependency-analyze-kit-spring-probe:0.1.0` (ใส่เป็น `test` scope) ดูตัวอย่าง XML ที่ [Install](#install)
-0.1.0 ยังไม่มี Gradle plugin; README นี้อธิบาย `main` (`0.2.0-SNAPSHOT` ยังไม่ release) ซึ่งต่างจาก 0.1.0 Gradle plugin จะออกครั้งแรกใน 0.2.0
+0.1.0 ยังไม่มี Gradle plugin; README นี้อธิบาย `main` (`0.2.0-SNAPSHOT` ยังไม่ release) ซึ่งต่างจาก 0.1.0 (ดูหมายเหตุการอัปเกรดใน [CHANGELOG.md](CHANGELOG.md)) Gradle plugin จะออกครั้งแรกใน 0.2.0
 ระหว่างนี้ให้ build `main` ด้วย `mvn install -DskipTests -Dinvoker.skip=true` แล้วใช้ `mavenLocal()` กับ `0.2.0-SNAPSHOT`
 และ apply ผ่าน buildscript classpath เท่านั้น (ไม่มี plugin marker จึงใช้บล็อก `plugins { id(...) }` ไม่ได้)
 
