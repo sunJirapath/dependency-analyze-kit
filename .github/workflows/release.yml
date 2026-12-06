@@ -71,11 +71,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # No dependency cache here: setup-java keys ~/.m2 by OS and POM hash only, so this job would restore what the
+      # gradle-it jobs (or another workflow) saved and run it with the signing key and Central credentials.
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '17'
-          cache: maven
           server-id: central
           server-username: CENTRAL_USERNAME
           server-password: CENTRAL_TOKEN
