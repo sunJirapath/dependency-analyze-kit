@@ -34,6 +34,31 @@ class AnalysisCompletenessTest {
         assertTrue(problems.isEmpty(), "reported by the caller once identity and freshness are checked");
     }
 
+    @Test void aMarkerCapturedInTheFutureStillBelongsToItsModule() throws Exception {
+        // Regression: a future capture time disowned a marker as it does a forged report, so both plugins skipped it
+        // as foreign and the analysis could read COMPLETE although one context was never captured.
+        String identity = ProbeReport.location(dir).replace("\\", "\\\\");
+        long future = System.currentTimeMillis() + 86_400_000L;
+        Path marker = Files.writeString(dir.resolve("context-1-3-x.json"),
+                "{\"probeFailed\":true,\"projectDirectory\":\"" + identity + "\",\"capturedAt\":" + future + "}");
+        var failed = assertThrows(ProbeReport.CaptureFailed.class, () -> ProbeReport.read(marker, l -> null));
+        assertTrue(failed.belongsTo(dir));
+        assertFalse(failed.belongsTo(dir.resolve("other-module")));
+    }
+
+    @Test void aReportCapturedInTheFutureStillBelongsToNoModule() throws Exception {
+        // Guard: only markers ignore a future capture time; a report must not pass for current evidence.
+        String identity = ProbeReport.location(dir).replace("\\", "\\\\");
+        long future = System.currentTimeMillis() + 86_400_000L;
+        Path report = Files.writeString(dir.resolve("context-1-4-x.json"), "{\"id\":\"app\",\"projectDirectory\":\""
+                + identity + "\",\"capturedAt\":" + future + ",\"fullAutoConfig\":true,\"profiles\":[],"
+                + "\"autoConfigs\":[],\"beans\":[]}");
+        List<String> problems = new ArrayList<>();
+        ProbeReport probe = ProbeReport.read(report, l -> null, problems);
+        assertFalse(probe.belongsTo(dir));
+        assertEquals(List.of("Future probe capture timestamp"), problems);
+    }
+
     @Test void markerWithoutIdentityBelongsToNoModule() throws Exception {
         Path marker = Files.writeString(dir.resolve("context-1-2-x.json"), "{\"probeFailed\":true}");
         var failed = assertThrows(ProbeReport.CaptureFailed.class, () -> ProbeReport.read(marker, l -> null));

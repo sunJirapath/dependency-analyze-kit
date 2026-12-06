@@ -37,7 +37,8 @@ Everything here is on `main` (`0.2.0-SNAPSHOT`) and not released yet.
   Its integration test runs on Spring Boot 3.5.16 and 4.0.8.
 - Beans injected into non-framework startup runners and listeners, and into Flyway/Liquibase migrations, are credited
   as `used by startup bean '...'`: a migration-only service keeps its JDBC starter.
-- A failed probe capture leaves a marker without error details; the analysis is then `INCOMPLETE`.
+- A failed probe capture leaves a marker without error details; the analysis is then `INCOMPLETE`, also when the
+  marker's capture time is ahead of the build's clock.
 - `spring.factories` entries other than `EnableAutoConfiguration` (listeners, `EnvironmentPostProcessor`s and so
   on) always retain their dependency; auto-configuration registrations alone still give way to auto-config evidence.
 - Release workflow: tags must be `vX.Y.Z`; the Gradle integration tests run first, in a job without secrets;

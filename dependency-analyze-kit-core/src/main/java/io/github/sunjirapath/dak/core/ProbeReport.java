@@ -158,7 +158,11 @@ public record ProbeReport(String id, boolean fullAutoConfig, List<String> profil
     }
 
     private static boolean belongsTo(String projectDirectory, long capturedAt, Path project) {
-        if (projectDirectory == null || projectDirectory.isBlank() || capturedAt > System.currentTimeMillis()) return false;
+        return capturedAt <= System.currentTimeMillis() && sameModule(projectDirectory, project);
+    }
+
+    private static boolean sameModule(String projectDirectory, Path project) {
+        if (projectDirectory == null || projectDirectory.isBlank()) return false;
         try {
             Path producer = Path.of(projectDirectory);
             return producer.isAbsolute() && location(producer).equals(location(project));
@@ -185,9 +189,13 @@ public record ProbeReport(String id, boolean fullAutoConfig, List<String> profil
             return capturedAt;
         }
 
-        /** Same identity rule as {@link ProbeReport#belongsTo}: a marker from another module is not this one's. */
+        /**
+         * Same module identity rule as {@link ProbeReport#belongsTo}: a marker from another module is not this one's.
+         * A capture time in the future does not disown a marker, as it does a report: a report could otherwise pass
+         * for current evidence, but a marker only ever makes the analysis incomplete, so skipping it would fail open.
+         */
         public boolean belongsTo(Path project) {
-            return ProbeReport.belongsTo(projectDirectory, capturedAt, project);
+            return sameModule(projectDirectory, project);
         }
     }
 

@@ -248,12 +248,11 @@ public abstract class DakAnalyzeTask extends DefaultTask {
                 probe = ProbeReport.read(file.toPath(), locations::get, probeProblems);
             } catch (ProbeReport.CaptureFailed failed) {
                 // A context of this build that the probe could not capture: the other contexts are not the whole story.
-                if (!ProbeFreshness.isFresh(modified, failed.capturedAt(), buildStart)) {
-                    stale++;
-                } else if (failed.belongsTo(Path.of(getProjectDirectory().get()))) {
-                    problems.add(failed.getMessage());
-                } else {
-                    getLogger().warn("Skipping probe failure marker with missing or foreign module identity: " + file);
+                switch (ProbeFreshness.marker(failed, modified, buildStart, Path.of(getProjectDirectory().get()))) {
+                    case STALE -> stale++;
+                    case CURRENT -> problems.add(failed.getMessage());
+                    case FOREIGN -> getLogger().warn(
+                            "Skipping probe failure marker with missing or foreign module identity: " + file);
                 }
                 continue;
             } catch (IOException e) {

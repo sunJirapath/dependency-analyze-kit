@@ -105,6 +105,18 @@ class AnalyzeMojoEvidenceTest {
         assertEquals(List.of(), field(mojo, "analysisProblems"));
     }
 
+    @Test void aProbeFailureMarkerCapturedInTheFutureStillMakesTheAnalysisIncomplete() throws Exception {
+        // Regression: a future capture time disowned the marker, so the goal skipped it as foreign and the other
+        // contexts could read COMPLETE although one context was never captured.
+        AnalyzeMojo mojo = mojo(new Date(1));
+        String identity = ProbeReport.location(dir).replace("\\", "\\\\");
+        long future = System.currentTimeMillis() + 86_400_000L;
+        Files.writeString(dir.resolve("context-1-1-a.json"),
+                "{\"probeFailed\":true,\"projectDirectory\":\"" + identity + "\",\"capturedAt\":" + future + "}");
+        assertTrue(readProbes(mojo).isEmpty());
+        assertEquals(List.of("Probe capture failed; runtime evidence incomplete"), field(mojo, "analysisProblems"));
+    }
+
     private AnalyzeMojo mojo(Date start) throws Exception {
         AnalyzeMojo mojo = new AnalyzeMojo(null, null);
         MavenProject project = new MavenProject();
