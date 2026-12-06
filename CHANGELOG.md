@@ -42,7 +42,8 @@ Everything here is on `main` (`0.2.0-SNAPSHOT`) and not released yet.
 - `spring.factories` entries other than `EnableAutoConfiguration` (listeners, `EnvironmentPostProcessor`s and so
   on) always retain their dependency; auto-configuration registrations alone still give way to auto-config evidence.
 - Release workflow: tags must be `vX.Y.Z`; the Gradle integration tests run first, in a job without secrets;
-  actions are pinned to commit SHAs, the versions plugin to 2.25.3, and the token is read-only.
+  actions are pinned to commit SHAs, the versions plugin to 2.25.3, and the token is read-only. The job that holds
+  the signing key restores no dependency cache.
 
 ### Changed
 
