@@ -95,8 +95,9 @@ public final class Reports {
             version.load(in);
         }
         root.put("schemaVersion", 1);
-        root.put("tool", Map.of("name", "dependency-analyze-kit", "version", version.getProperty("version")));
-        root.put("analysis", Map.of("status", reasons.isEmpty() ? "COMPLETE" : "INCOMPLETE", "reasons", reasons));
+        // Insertion-ordered maps throughout: Map.of iteration order varies between JVM runs, and so would the bytes.
+        root.put("tool", ordered("name", "dependency-analyze-kit", "version", version.getProperty("version")));
+        root.put("analysis", ordered("status", reasons.isEmpty() ? "COMPLETE" : "INCOMPLETE", "reasons", reasons));
         root.put("probeReports", probeReports);
         root.put("contexts", probes.stream().sorted(Comparator.comparing(
                 (ProbeReport p) -> p.contextKey() == null ? "" : p.contextKey()).thenComparing(
@@ -119,10 +120,18 @@ public final class Reports {
             m.put("summary", r.summary());
             m.put("evidence", r.evidence().stream()
                     .sorted(Comparator.comparing((Evidence e) -> e.kind().name()).thenComparing(Evidence::detail))
-                    .map(e -> Map.of("kind", e.kind().name(), "detail", e.detail()))
+                    .map(e -> ordered("kind", e.kind().name(), "detail", e.detail()))
                     .toList());
             return m;
         }).toList());
         return JSON.std.with(JSON.Feature.PRETTY_PRINT_OUTPUT).asString(root);
+    }
+
+    /** Like {@code Map.of}, nulls rejected, but serialized in the order given. */
+    private static Map<String, Object> ordered(String k1, Object v1, String k2, Object v2) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put(k1, java.util.Objects.requireNonNull(v1));
+        m.put(k2, java.util.Objects.requireNonNull(v2));
+        return m;
     }
 }

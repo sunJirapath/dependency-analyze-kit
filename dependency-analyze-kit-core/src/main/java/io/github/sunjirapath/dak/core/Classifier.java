@@ -16,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BiPredicate;
 
 /**
  * Joins bytecode references and probe reports into one verdict per declared dependency.
@@ -220,14 +221,28 @@ public final class Classifier {
      */
     public static Map<ArtifactId, ArtifactId> owners(Map<ArtifactId, ? extends Collection<ArtifactId>> closures,
                                                      Set<ArtifactId> testScoped, Set<ArtifactId> runtimeScoped) {
+        return owners(closures, (d, a) -> testScoped.contains(d), (d, a) -> runtimeScoped.contains(d));
+    }
+
+    /**
+     * As {@link #owners(Map, Set, Set)}, with the scope decided per claim rather than per dependency: a dependency
+     * declared more than once (a module and its test-jar) claims each artifact with the broadest of its declarations
+     * that reaches it, so the test-jar's artifacts stay test claims and the main jar's stay compile claims.
+     *
+     * @param testClaim    whether declared dependency {@code d} claims artifact {@code a} for tests only
+     * @param runtimeClaim whether {@code d} claims {@code a} for runtime only (asked only for claims that are not test)
+     */
+    public static Map<ArtifactId, ArtifactId> owners(Map<ArtifactId, ? extends Collection<ArtifactId>> closures,
+                                                     BiPredicate<ArtifactId, ArtifactId> testClaim,
+                                                     BiPredicate<ArtifactId, ArtifactId> runtimeClaim) {
         Map<ArtifactId, Set<ArtifactId>> claimedBy = new HashMap<>();
         closures.forEach((d, c) -> c.forEach(a -> claimedBy.computeIfAbsent(a, k -> new HashSet<>()).add(d)));
         Map<ArtifactId, ArtifactId> owner = new HashMap<>();
         claimedBy.forEach((a, ds) -> {
             Set<ArtifactId> main = new HashSet<>(ds);
-            main.removeAll(testScoped);
+            main.removeIf(d -> testClaim.test(d, a));
             Set<ArtifactId> compile = new HashSet<>(main);
-            compile.removeAll(runtimeScoped);
+            compile.removeIf(d -> runtimeClaim.test(d, a));
             Set<ArtifactId> claims = !compile.isEmpty() ? compile : main.isEmpty() ? ds : main;
             // the direct route to the artifact: a claimant every other claimant depends on, or a starter that every
             // other claimant brings in whole (itself aside); only starters for the latter: a library is declared for
@@ -285,7 +300,23 @@ public final class Classifier {
     public List<Result> classify(List<Declared> declared, Map<ArtifactId, ArtifactId> owner,
                                  Map<ArtifactId, ? extends Collection<String>> bytecode, List<ProbeReport> probes,
                                  List<String> problems, Map<ArtifactId, String> dynamicRegistrations) {
-        List<String> analysisProblems = new ArrayList<>(problems);
+        return analyze(declared, owner, bytecode, probes, problems, dynamicRegistrations).results();
+    }
+
+    /**
+     * The verdicts and every reason the analysis is incomplete.
+     *
+     * @param results  as {@link #classify}
+     * @param problems the caller's problems followed by those found in the probe evidence itself, such as a reached
+     *                 bean whose class location could not be resolved; report and gate on these, not the caller's list
+     */
+    public record Analysis(List<Result> results, List<String> problems) {}
+
+    /** As {@link #classify}, also returning the problems found in the evidence; the caller's list is not modified. */
+    public Analysis analyze(List<Declared> declared, Map<ArtifactId, ArtifactId> owner,
+                            Map<ArtifactId, ? extends Collection<String>> bytecode, List<ProbeReport> probes,
+                            List<String> problems, Map<ArtifactId, String> dynamicRegistrations) {
+        Set<String> analysisProblems = new LinkedHashSet<>(problems);
         Map<ArtifactId, Set<Evidence>> found = new HashMap<>();
         bytecode.forEach((a, classes) -> credit(found, owner, Set.of(a), new Evidence(Kind.BYTECODE,
                 a + ": " + classes.stream().sorted().findFirst().orElse("?")
@@ -363,7 +394,7 @@ public final class Classifier {
             }
             results.add(new Result(d.id(), d.scope(), verdict, summary, ev));
         }
-        return results;
+        return new Analysis(results, List.copyOf(analysisProblems));
     }
 
     /** Credits beans reachable from a project bean through injection / depends-on edges. */
@@ -452,7 +483,64 @@ public final class Classifier {
                         "bean '" + group.name() + "' (" + bean.type() + ") used by project bean '" + witness.name() + "'"));
             }
         });
+        startupEvidence(probes, found, owner, contextsByKey, beans, reachedFrom.keySet(), rootOrder, problems);
         return List.copyOf(problems);
+    }
+
+    /**
+     * Startup beans (runners, listeners, migrations) run although nothing injects them, so the beans they inject are
+     * used too: a Flyway- or Liquibase-only service still needs its {@code DataSource}. Beans a project bean already
+     * reaches keep that witness. The startup beans themselves are not credited here: runners and listeners credit
+     * their own artifact above, and migration libraries keep their review note.
+     */
+    private static void startupEvidence(List<ProbeReport> probes, Map<ArtifactId, Set<Evidence>> found,
+                                        Map<ArtifactId, ArtifactId> owner, Map<String, List<Integer>> contextsByKey,
+                                        Map<BeanKey, ProbeReport.Bean> beans, Set<BeanKey> projectReached,
+                                        Comparator<BeanKey> order, Set<String> problems) {
+        Set<BeanKey> seeds = new LinkedHashSet<>();
+        beans.forEach((key, bean) -> {
+            if ((bean.sideEffect() || bean.migration()) && !projectReached.contains(key)) {
+                seeds.add(key);
+            }
+        });
+        Map<BeanKey, BeanKey> reachedFrom = new LinkedHashMap<>();
+        Deque<BeanKey> queue = new ArrayDeque<>();
+        seeds.forEach(s -> { reachedFrom.put(s, s); queue.add(s); });
+        while (!queue.isEmpty()) {
+            BeanKey key = queue.poll();
+            for (String dep : beans.get(key).dependencies()) {
+                for (BeanKey dependency : resolveBeans(key.context(), dep, probes, contextsByKey, beans)) {
+                    if (projectReached.contains(dependency) || seeds.contains(dependency)) {
+                        continue;
+                    }
+                    BeanKey seed = reachedFrom.get(key);
+                    BeanKey previous = reachedFrom.get(dependency);
+                    if (previous == null || order.compare(seed, previous) < 0) {
+                        reachedFrom.put(dependency, seed);
+                        queue.add(dependency);
+                    }
+                }
+            }
+        }
+        Map<BeanGroup, BeanKey> witnesses = new HashMap<>();
+        reachedFrom.forEach((key, seed) -> {
+            if (!seeds.contains(key)) {
+                witnesses.merge(new BeanGroup(key.name(), beans.get(key).type()), seed,
+                        (a, b) -> order.compare(a, b) <= 0 ? a : b);
+            }
+        });
+        reachedFrom.forEach((key, seed) -> {
+            if (seeds.contains(key)) {
+                return;
+            }
+            ProbeReport.Bean bean = beans.get(key);
+            if (!bean.unmappedLocations().isEmpty()) {
+                problems.add("reached bean '" + bean.name() + "' loaded from an unresolved location; retain dependencies");
+            }
+            BeanGroup group = new BeanGroup(key.name(), bean.type());
+            credit(found, owner, bean.artifacts(), new Evidence(Kind.BEAN, "bean '" + group.name() + "' ("
+                    + bean.type() + ") used by startup bean '" + witnesses.get(group).name() + "'"));
+        });
     }
 
     private record BeanKey(int context, String name) {}

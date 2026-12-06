@@ -92,4 +92,22 @@ class ProbeReportTest {
         assertEquals(Set.of(lib), report.beans().get(1).artifacts());
         assertTrue(report.beans().get(1).unmappedLocations().isEmpty());
     }
+
+    @Test
+    void migrationMarkIsOptional(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("context.json");
+        Files.writeString(file, """
+                {"id":"app","capturedAt":1,"fullAutoConfig":true,"profiles":[],"autoConfigs":[],
+                 "beans":[{"name":"flyway","type":"org.flywaydb.core.Flyway","locations":[],
+                           "dependencies":["dataSource"],"migration":true},
+                          {"name":"dataSource","type":"example.DataSource","locations":[],"dependencies":[]}]}
+                """);
+        var problems = new java.util.ArrayList<String>();
+        ProbeReport report = ProbeReport.read(file, location -> null, problems);
+        assertTrue(report.fullAutoConfig());
+        assertTrue(problems.isEmpty());
+        assertTrue(report.beans().get(0).migration());
+        assertFalse(report.beans().get(0).sideEffect());
+        assertFalse(report.beans().get(1).migration());
+    }
 }

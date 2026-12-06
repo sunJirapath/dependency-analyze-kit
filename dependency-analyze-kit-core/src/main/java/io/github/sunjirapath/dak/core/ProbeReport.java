@@ -33,16 +33,28 @@ public record ProbeReport(String id, boolean fullAutoConfig, List<String> profil
     /** A condition-report source: an auto-configuration (or other conditional) class. */
     public record AutoConfig(String name, boolean matched, Set<ArtifactId> artifacts, List<String> messages) {}
 
-    /** A bean definition: the artifacts its classes came from and the beans injected into it. */
+    /**
+     * A bean definition: the artifacts its classes came from and the beans injected into it.
+     *
+     * @param sideEffect a non-framework startup runner or listener
+     * @param migration  a Flyway or Liquibase bean: it runs at startup, and the probe links it to every
+     *                   {@code DataSource} because it takes one through an {@code ObjectProvider}, which Spring
+     *                   does not record as a dependency
+     */
     public record Bean(String name, String type, Set<ArtifactId> artifacts, String factoryBean, List<String> dependencies,
-                       Set<String> unmappedLocations, boolean sideEffect) {
+                       Set<String> unmappedLocations, boolean sideEffect, boolean migration) {
         public Bean(String name, String type, Set<ArtifactId> artifacts, String factoryBean, List<String> dependencies) {
-            this(name, type, artifacts, factoryBean, dependencies, Set.of(), false);
+            this(name, type, artifacts, factoryBean, dependencies, Set.of(), false, false);
         }
 
         public Bean(String name, String type, Set<ArtifactId> artifacts, String factoryBean, List<String> dependencies,
                     boolean sideEffect) {
-            this(name, type, artifacts, factoryBean, dependencies, Set.of(), sideEffect);
+            this(name, type, artifacts, factoryBean, dependencies, Set.of(), sideEffect, false);
+        }
+
+        public Bean(String name, String type, Set<ArtifactId> artifacts, String factoryBean, List<String> dependencies,
+                    Set<String> unmappedLocations, boolean sideEffect) {
+            this(name, type, artifacts, factoryBean, dependencies, unmappedLocations, sideEffect, false);
         }
     }
 
@@ -80,7 +92,14 @@ public record ProbeReport(String id, boolean fullAutoConfig, List<String> profil
                 }
                 if (parser.nextToken() != null) throw new IOException("Trailing probe data");
             }
-            return decode(JSON.std.mapFrom(data), locate, problems);
+            Map<String, Object> m = JSON.std.mapFrom(data);
+            if (Boolean.TRUE.equals(m.get("probeFailed"))) {
+                throw new CaptureFailed(m.get("projectDirectory") instanceof String dir ? dir : null,
+                        m.get("capturedAt") instanceof Number time ? time.longValue() : 0L);
+            }
+            return decode(m, locate, problems);
+        } catch (CaptureFailed e) {
+            throw e;
         } catch (RuntimeException | IOException e) {
             // Parser exceptions can contain source excerpts, including credentials.
             throw new IOException("Invalid probe report (JSON, schema or field types)");
@@ -125,7 +144,8 @@ public record ProbeReport(String id, boolean fullAutoConfig, List<String> profil
                             Located locations = artifacts(b.get("locations"), locate);
                             return new Bean((String) b.get("name"), (String) b.get("type"),
                                     locations.artifacts(), (String) b.get("factoryBean"), strings(b.get("dependencies")),
-                                    locations.unmappedLocations(), Boolean.TRUE.equals(b.get("sideEffect")));
+                                    locations.unmappedLocations(), Boolean.TRUE.equals(b.get("sideEffect")),
+                                    Boolean.TRUE.equals(b.get("migration")));
                         })
                         .toList(), (String) m.get("contextKey"), (String) m.get("parentContextKey"),
                 (String) m.get("projectDirectory"),
@@ -134,12 +154,40 @@ public record ProbeReport(String id, boolean fullAutoConfig, List<String> profil
 
     /** Missing identity (including older probe versions) cannot establish which module produced evidence. */
     public boolean belongsTo(Path project) {
+        return belongsTo(projectDirectory, capturedAt, project);
+    }
+
+    private static boolean belongsTo(String projectDirectory, long capturedAt, Path project) {
         if (projectDirectory == null || projectDirectory.isBlank() || capturedAt > System.currentTimeMillis()) return false;
         try {
             Path producer = Path.of(projectDirectory);
             return producer.isAbsolute() && location(producer).equals(location(project));
         } catch (java.nio.file.InvalidPathException e) {
             return false;
+        }
+    }
+
+    /**
+     * A marker the probe leaves when it could not capture a context: that context's evidence is missing, so the
+     * analysis is incomplete however many other contexts were captured. It carries no context ID or error text.
+     */
+    public static final class CaptureFailed extends IOException {
+        private final String projectDirectory;
+        private final long capturedAt;
+
+        CaptureFailed(String projectDirectory, long capturedAt) {
+            super("Probe capture failed; runtime evidence incomplete");
+            this.projectDirectory = projectDirectory;
+            this.capturedAt = capturedAt;
+        }
+
+        public long capturedAt() {
+            return capturedAt;
+        }
+
+        /** Same identity rule as {@link ProbeReport#belongsTo}: a marker from another module is not this one's. */
+        public boolean belongsTo(Path project) {
+            return ProbeReport.belongsTo(projectDirectory, capturedAt, project);
         }
     }
 

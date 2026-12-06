@@ -7,8 +7,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.LinkOption;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -57,30 +59,34 @@ public final class ClassReferenceScanner {
      */
     public static Map<ArtifactId, Set<String>> owners(Set<String> references, Map<ArtifactId, Path> jars)
             throws IOException {
+        Map<ArtifactId, List<Path>> variants = new LinkedHashMap<>();
+        jars.forEach((id, path) -> variants.put(id, List.of(path)));
+        return ownersAll(references, variants);
+    }
+
+    /**
+     * As {@link #owners}, for every jar of each artifact: a dependency resolved as several files (classifier variants,
+     * such as a module and its test-jar) also holds the classes of its later jars. Each artifact's first jar, the one
+     * {@link #owners} would get from the same classpath, is judged exactly as there; later jars only claim the
+     * references no first jar holds, so a variant never takes a class away from another dependency.
+     *
+     * @param jars each artifact's jars in classpath order, artifacts in the order of their first jar
+     */
+    public static Map<ArtifactId, Set<String>> ownersAll(Set<String> references,
+                                                         Map<ArtifactId, ? extends Collection<Path>> jars)
+            throws IOException {
+        Map<ArtifactId, List<Path>> ordered = new LinkedHashMap<>();
+        jars.forEach((id, paths) -> ordered.put(id, List.copyOf(paths)));
         Map<String, List<ArtifactId>> holders = new HashMap<>();
-        for (Map.Entry<ArtifactId, Path> e : jars.entrySet()) {
-            if (Files.size(e.getValue()) > 256L * 1024 * 1024) throw new IOException("Jar exceeds 256 MiB");
-            try (JarFile jar = new JarFile(e.getValue().toFile(), true, ZipFile.OPEN_READ, Runtime.version())) {
-                if (jar.size() > 100_000) throw new IOException("Jar exceeds 100000 entries");
-                Set<String> names = new HashSet<>();
-                var entries = jar.entries();
-                while (entries.hasMoreElements()) {
-                    var entry = entries.nextElement();
-                    String name = entry.getName();
-                    if (!names.add(name) || name.startsWith("/") || name.contains("\\")
-                            || List.of(name.split("/")).contains("..")) {
-                        throw new IOException("Unsafe or duplicate jar entry name");
-                    }
-                    if (name.equalsIgnoreCase("META-INF/MANIFEST.MF")
-                            && (entry.getSize() < 0 || entry.getSize() > 1024 * 1024)) {
-                        throw new IOException("Jar manifest exceeds 1 MiB");
-                    }
-                }
-                for (String reference : references) {
-                    if (jar.getJarEntry(reference.replace('.', '/') + ".class") != null) {
-                        holders.computeIfAbsent(reference, k -> new ArrayList<>()).add(e.getKey());
-                    }
-                }
+        for (Map.Entry<ArtifactId, List<Path>> e : ordered.entrySet()) {
+            if (!e.getValue().isEmpty()) scanJar(references, e.getKey(), e.getValue().get(0), holders);
+        }
+        Set<String> unheld = new HashSet<>(references);
+        unheld.removeAll(holders.keySet());
+        for (Map.Entry<ArtifactId, List<Path>> e : ordered.entrySet()) {
+            // later jars are still checked (size, entry names) when no reference is left for them
+            for (Path path : e.getValue().subList(Math.min(1, e.getValue().size()), e.getValue().size())) {
+                scanJar(unheld, e.getKey(), path, holders);
             }
         }
         Map<ArtifactId, Set<String>> out = new HashMap<>();
@@ -94,6 +100,35 @@ public final class ClassReferenceScanner {
             out.computeIfAbsent(best, k -> new TreeSet<>()).add(reference);
         });
         return out;
+    }
+
+    /** Records {@code id} as a holder of each reference this jar contains, once per artifact, in classpath order. */
+    private static void scanJar(Set<String> references, ArtifactId id, Path path, Map<String, List<ArtifactId>> holders)
+            throws IOException {
+        if (Files.size(path) > 256L * 1024 * 1024) throw new IOException("Jar exceeds 256 MiB");
+        try (JarFile jar = new JarFile(path.toFile(), true, ZipFile.OPEN_READ, Runtime.version())) {
+            if (jar.size() > 100_000) throw new IOException("Jar exceeds 100000 entries");
+            Set<String> names = new HashSet<>();
+            var entries = jar.entries();
+            while (entries.hasMoreElements()) {
+                var entry = entries.nextElement();
+                String name = entry.getName();
+                if (!names.add(name) || name.startsWith("/") || name.contains("\\")
+                        || List.of(name.split("/")).contains("..")) {
+                    throw new IOException("Unsafe or duplicate jar entry name");
+                }
+                if (name.equalsIgnoreCase("META-INF/MANIFEST.MF")
+                        && (entry.getSize() < 0 || entry.getSize() > 1024 * 1024)) {
+                    throw new IOException("Jar manifest exceeds 1 MiB");
+                }
+            }
+            for (String reference : references) {
+                if (jar.getJarEntry(reference.replace('.', '/') + ".class") != null) {
+                    List<ArtifactId> ids = holders.computeIfAbsent(reference, k -> new ArrayList<>());
+                    if (!ids.contains(id)) ids.add(id);
+                }
+            }
+        }
     }
 
     private static int sharedSegments(String groupId, String className) {

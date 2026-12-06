@@ -17,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.beans.factory.BeanFactoryUtils;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -36,7 +37,8 @@ import org.springframework.util.MultiValueMap;
 /**
  * Dumps the condition evaluation report and the bean graph of every refreshed context to
  * {@code ${dak.outputDirectory:target/dependency-analyze-kit}/context-<pid>-<n>-<uuid>.json}.
- * Does nothing unless {@code -Ddak.enabled=true}. Never fails the user's tests.
+ * Does nothing unless {@code -Ddak.enabled=true}. Never fails the user's tests: a context it cannot capture leaves a
+ * {@code "probeFailed":true} marker under the same naming instead, which makes the analysis incomplete.
  */
 public class ProbeInitializer implements ApplicationContextInitializer<ConfigurableApplicationContext> {
 
@@ -59,9 +61,31 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
                     dump(context);
                 } catch (Exception | LinkageError e) {
                     System.err.println("[dependency-analyze-kit] probe failed; runtime evidence unavailable");
+                    markFailed();
                 }
             }
         });
+    }
+
+    /**
+     * Leaves a marker in place of the context that could not be captured, so the analysis reports incomplete
+     * evidence instead of trusting the contexts that were captured. It carries no exception text or context ID.
+     * Best effort: a marker that cannot be written leaves only the warning above.
+     */
+    private static void markFailed() {
+        try {
+            Path userDir = Path.of(System.getProperty("user.dir"));
+            String projectDirectory;
+            try {
+                projectDirectory = userDir.toRealPath().toString();
+            } catch (Exception e) {
+                projectDirectory = userDir.toAbsolutePath().normalize().toString();
+            }
+            write(new Json().open('{').field("probeFailed").raw("true").field("projectDirectory").str(projectDirectory)
+                    .field("capturedAt").raw(Long.toString(System.currentTimeMillis())).close('}').toString());
+        } catch (Exception | LinkageError ignored) {
+            // ponytail: never fail the user's tests; the console warning remains
+        }
     }
 
     private static void dump(ConfigurableApplicationContext context) throws Exception {
@@ -100,10 +124,12 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
             }
         }
         json.close(']').field("beans").open('[');
+        List<String> dataSources = null; // looked up once, and only when there is a migration bean
         for (String name : bf.getBeanDefinitionNames()) {
             Set<String> classes = new LinkedHashSet<>();
             String type = null;
             boolean sideEffect = false;
+            boolean migration = false;
             try {
                 Class<?> t = bf.getType(name, false);
                 if (t != null && Proxy.isProxyClass(t)) {
@@ -116,6 +142,8 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
                 }
                 sideEffect = t != null && !ClassUtils.getUserClass(t).getName().startsWith("org.springframework.")
                         && sideEffectType(t);
+                // no package filter: Boot's own SpringLiquibase subclass is a Spring class
+                migration = t != null && migrationType(t);
             } catch (Exception | LinkageError ignored) {
                 // ponytail: a type we cannot resolve contributes no evidence
             }
@@ -123,15 +151,31 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
             if (bd.getBeanClassName() != null) {
                 classes.add(bd.getBeanClassName());
             }
+            List<String> dependencies = new ArrayList<>(Arrays.asList(bf.getDependenciesForBean(name)));
+            if (migration) {
+                if (dataSources == null) {
+                    dataSources = dataSourceNames(bf, cl);
+                }
+                for (String dataSource : dataSources) {
+                    if (!dataSource.equals(name) && !dependencies.contains(dataSource)) {
+                        dependencies.add(dataSource);
+                    }
+                }
+            }
             json.open('{').field("name").str(name).field("type").str(type)
                     .field("locations").strs(locations(classes, cl))
                     .field("factoryBean").str(bd.getFactoryBeanName())
-                    .field("dependencies").strs(Arrays.asList(bf.getDependenciesForBean(name)));
+                    .field("dependencies").strs(dependencies);
             if (sideEffect) json.field("sideEffect").raw("true");
+            if (migration) json.field("migration").raw("true");
             json.close('}');
         }
         json.close(']').close('}');
+        write(json.toString());
+    }
 
+    /** Publishes one report atomically under a fresh name; never follows a linked output directory. */
+    private static void write(String content) throws java.io.IOException {
         Path dir = Path.of(System.getProperty("dak.outputDirectory", "target/dependency-analyze-kit"));
         Path tempRoot = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
         for (Path p = dir.toAbsolutePath(); p != null; p = p.getParent()) {
@@ -142,7 +186,7 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
         Files.createDirectories(dir);
         Path temporary = Files.createTempFile(dir, ".dak-", ".tmp");
         try {
-            Files.writeString(temporary, json.toString());
+            Files.writeString(temporary, content);
             Files.move(temporary, dir.resolve("context-" + ProcessHandle.current().pid() + "-"
                     + COUNTER.incrementAndGet() + "-" + UUID.randomUUID() + ".json"), StandardCopyOption.ATOMIC_MOVE);
         } finally {
@@ -159,6 +203,32 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
             if (sideEffectType(contract)) return true;
         }
         return sideEffectType(type.getSuperclass());
+    }
+
+    private static final Set<String> MIGRATION_TYPES =
+            Set.of("org.flywaydb.core.Flyway", "liquibase.integration.spring.SpringLiquibase");
+
+    /** Flyway and Liquibase entry points and their subclasses, matched by name like {@link #sideEffectType}. */
+    private static boolean migrationType(Class<?> type) {
+        for (Class<?> c = type; c != null; c = c.getSuperclass()) {
+            if (MIGRATION_TYPES.contains(c.getName())) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Every {@code DataSource} bean, sorted. Boot hands Flyway and Liquibase their DataSource through an
+     * {@code ObjectProvider}, which Spring does not record as a dependency, so a migration bean is linked to all of
+     * them, including a parent context's. Matched by definition only: lazy beans are not created.
+     */
+    private static List<String> dataSourceNames(ConfigurableListableBeanFactory bf, ClassLoader cl) {
+        try {
+            Class<?> dataSource = ClassUtils.forName("javax.sql.DataSource", cl);
+            return Arrays.stream(BeanFactoryUtils.beanNamesForTypeIncludingAncestors(bf, dataSource, true, false))
+                    .sorted().toList();
+        } catch (Exception | LinkageError e) {
+            return List.of();
+        }
     }
 
     /** Full auto-configuration (not a test slice): every registered auto-configuration was considered. */

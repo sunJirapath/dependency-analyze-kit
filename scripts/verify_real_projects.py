@@ -402,8 +402,9 @@ class RealProject(unittest.TestCase):
         return versions[-1]
 
     def hostile_output_directory_deletion_attack(self):
-        # FINDING: dakClean trusts outputDirectory and recursively deletes an unrelated configured directory.
-        # Kills an eventual containment guard if removed; all attack targets are within this test's temp tree.
+        # Regression guard: dakClean once trusted outputDirectory and recursively deleted an unrelated configured
+        # directory; DakPlugin now validates it with OutputDirectory.validateForExecution before deleting.
+        # Kills the containment guard if removed; all attack targets are within this test's temp tree.
         target = self.scratch / "unrelated-data"
         target.mkdir()
         sentinel = target / "keep.txt"
@@ -417,12 +418,13 @@ class RealProject(unittest.TestCase):
             require(code == 0 or "unsafe output directory" in tail.lower(),
                     json.dumps({"step": "hostile output setup failed", "tail": tail}))
             require(sentinel.is_file() and sentinel.read_text(encoding="utf-8") == "precious",
-                    "FINDING: dakClean deleted unrelated data selected by hostile outputDirectory")
+                    "REGRESSION: dakClean deleted unrelated data selected by hostile outputDirectory")
         finally:
             self.init.write_text(original, encoding="utf-8")
 
     def stale_gradle_probe_attack(self):
-        # FINDING: Gradle validates the producer directory but not the probe capture timestamp.
+        # Regression guard: Gradle once validated the producer directory but not the probe capture timestamp;
+        # DakAnalyzeTask now rejects captures older than the build start (ProbeFreshness).
         # Kills accepting old full-context evidence when test/prepare tasks are excluded.
         self.succeed("before-stale-probe")
         require(all(r["analysis"]["status"] == "COMPLETE" for r in self.reports().values()),
@@ -438,9 +440,9 @@ class RealProject(unittest.TestCase):
         require(found, "Stale attack needs actual full-context evidence")
         self.succeed("stale-probe", tests=False)
         for report in self.reports().values():
-            require(report["analysis"]["status"] == "INCOMPLETE", "FINDING: stale Gradle probe was accepted as complete")
+            require(report["analysis"]["status"] == "INCOMPLETE", "REGRESSION: stale Gradle probe was accepted as complete")
             require(not any(d["verdict"] == "UNUSED_CANDIDATE" for d in report["dependencies"]),
-                    "FINDING: stale Gradle probe authorized unused")
+                    "REGRESSION: stale Gradle probe authorized unused")
 
     def corrupt_probe(self, mode):
         # A fresh test run first ensures we attack a report actually produced by this copy.
