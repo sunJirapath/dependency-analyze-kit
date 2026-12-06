@@ -166,7 +166,8 @@ The classifier attributes the auto-config to every declared dependency whose own
 - **Built-in ignore list** (`UNUSED_CANDIDATE` → `IGNORED`, with a reason):
   - JDBC drivers (`h2`, `postgresql`, `mysql-connector-j`, `mariadb-java-client`, `ojdbc*`, `mssql-jdbc`)
   - logging backends/bridges (`logback-classic`, `log4j-slf4j2-impl`, `jul-to-slf4j`, …)
-  - `spring-boot-configuration-processor`, `lombok`, `spring-boot-devtools`, `spring-boot-starter-test`
+  - `spring-boot-configuration-processor`, `lombok`, `spring-boot-devtools` (`spring-boot-starter-test` needs no entry:
+    test-scope dependencies are not reported unless `includeTestScope` is set, and even then never as `UNUSED_CANDIDATE`)
 
   `IGNORED` is one extra verdict, and it keeps ignored dependencies visible instead of silently dropping them.
 
@@ -174,17 +175,20 @@ The classifier attributes the auto-config to every declared dependency whose own
 
 ```
 dependency-analyze-kit/                     parent POM (io.github.sunjirapath, Apache-2.0, Java 17)
-├── dependency-analyze-kit-core/            model (ArtifactKey, Evidence, Verdict), Classifier, ConsoleTable/JsonReport writers
+├── dependency-analyze-kit-core/            model (ArtifactId, Evidence, Verdict), Classifier, ProbeReport (probe JSON reader),
+│                                           ClassReferenceScanner, DynamicRegistrations, Reports (console table + report.json)
 │                                           dependency: jackson-jr-objects (read probe JSON + write report.json; ~100 KB, no transitive deps beyond jackson-core)
-├── dependency-analyze-kit-spring-probe/    ApplicationContextInitializer + listener, hand-written JSON
-│                                           dependency: spring-boot (provided) — compiled against 3.5.16; ITs also exercise 4.0.8 and 4.1.1
-└── dependency-analyze-kit-maven-plugin/    AnalyzeMojo (@Mojo analyze, defaultPhase VERIFY, requiresDependencyResolution TEST)
-                                            deps: maven-plugin-api/annotations/core (provided), maven-dependency-analyzer 1.17.2, core
-                                            src/it/{web-redis-unused, jpa-h2, conditional-property, no-probe}
-                                            src/it/setup-feature-starter/  (tiny third-party starter with @ConditionalOnProperty auto-config, for IT #3)
+├── dependency-analyze-kit-spring-probe/    ProbeInitializer (ApplicationContextInitializer + listener), hand-written JSON
+│                                           dependency: spring-boot-autoconfigure (provided) — compiled against 3.5.16; ITs also exercise 4.0.8 and 4.1.1
+├── dependency-analyze-kit-maven-plugin/    AnalyzeMojo (@Mojo analyze, defaultPhase VERIFY, requiresDependencyResolution TEST)
+│                                           deps: maven-plugin-api/annotations/core (provided), maven-dependency-analyzer 1.17.2, core
+│                                           src/it/  (one Spring Boot project per scenario; the README lists them)
+│                                           src/it/setup-*-starter/  (tiny third-party starters for the conditional and unconditional ITs)
+└── dependency-analyze-kit-gradle-plugin/   DakPlugin, DakExtension, DakAnalyzeTask (dependencyAnalyzeKit, part of check), dakPrepare/dakClean
+                                            deps: gradle-api (provided), core; src/it/multi-project driven by src/it/verify.py
 ```
 
-The probe does **not** depend on core. Only core and maven-plugin share the model; the probe is a plain JSON producer.
+The probe does **not** depend on core. Core, maven-plugin and gradle-plugin share the model; the probe is a plain JSON producer.
 
 What the Mojo does, in order:
 1. Inject the default analyzer and call it.

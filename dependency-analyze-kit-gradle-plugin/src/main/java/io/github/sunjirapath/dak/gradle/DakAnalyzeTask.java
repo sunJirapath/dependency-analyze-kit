@@ -110,20 +110,22 @@ public abstract class DakAnalyzeTask extends DefaultTask {
             Map<String, String> scopes = getScopes().get();
             Set<ArtifactId> runtimeOnly = new HashSet<>();
             declared.forEach(d -> { if ("runtime".equals(scopes.get(d.id().toString()))) runtimeOnly.add(d.id()); });
-            Map<ArtifactId, Path> jars = jars(ids);
-            Map<ArtifactId, Path> declaredJars = new LinkedHashMap<>(jars);
+            Map<ArtifactId, List<Path>> jars = jars(ids);
+            Map<ArtifactId, List<Path>> declaredJars = new LinkedHashMap<>(jars);
             declaredJars.keySet().retainAll(declared.stream().map(Classifier.Declared::id).toList());
-            List<Classifier.Result> results = new Classifier(getIgnored().get(), getSideEffectStarters().get(), modules)
-                    .classify(declared, Classifier.owners(closures(ids), Set.of(), runtimeOnly), bytecode(jars), probes, problems,
-                            DynamicRegistrations.scan(declaredJars));
+            Classifier.Analysis analysis = new Classifier(getIgnored().get(), getSideEffectStarters().get(), modules)
+                    .analyze(declared, Classifier.owners(closures(ids), Set.of(), runtimeOnly), bytecode(jars), probes, problems,
+                            DynamicRegistrations.scanAll(declaredJars));
+            List<Classifier.Result> results = analysis.results();
+            // Only the build's own problems: those found in probe evidence quote bean names, and are in the report.
             problems.forEach(problem -> getLogger().warn("Incomplete dependency analysis: " + problem));
             Reports.table(results).lines().forEach(line -> getLogger().lifecycle(line));
             OutputDirectory.validateForExecution(report.toPath().getParent(),
                     Path.of(getBuildDirectory().get()), Path.of(getProjectDirectory().get()));
-            Reports.write(report.toPath(), Reports.json(results, probes, problems));
+            Reports.write(report.toPath(), Reports.json(results, probes, analysis.problems()));
             getLogger().lifecycle("Dependency analysis report: " + report + " (" + probes.size() + " probe report(s))");
             long unused = results.stream().filter(r -> r.verdict() == Verdict.UNUSED_CANDIDATE).count();
-            if (getFailOnUnused().get() && !Reports.incompleteReasons(results, probes, problems).isEmpty()) {
+            if (getFailOnUnused().get() && !Reports.incompleteReasons(results, probes, analysis.problems()).isEmpty()) {
                 throw new GradleException("Incomplete dependency analysis: current full-context probe evidence required; see " + report);
             }
             if (getFailOnUnused().get() && unused > 0) {
@@ -202,18 +204,21 @@ public abstract class DakAnalyzeTask extends DefaultTask {
         }
     }
 
-    private Map<ArtifactId, Set<String>> bytecode(Map<ArtifactId, Path> jars) throws IOException {
+    private Map<ArtifactId, Set<String>> bytecode(Map<ArtifactId, List<Path>> jars) throws IOException {
         Set<Path> roots = new HashSet<>();
         for (File file : getProjectClasses().getFiles()) roots.add(file.toPath());
-        return ClassReferenceScanner.owners(ClassReferenceScanner.scan(roots), jars);
+        return ClassReferenceScanner.ownersAll(ClassReferenceScanner.scan(roots), jars);
     }
 
-    private Map<ArtifactId, Path> jars(Map<ComponentIdentifier, ArtifactId> ids) {
-        Map<ArtifactId, Path> jars = new LinkedHashMap<>();
+    /** Every resolved jar of each component: one with several variants (e.g. a classifier) has several. */
+    private Map<ArtifactId, List<Path>> jars(Map<ComponentIdentifier, ArtifactId> ids) {
+        Map<ArtifactId, List<Path>> jars = new LinkedHashMap<>();
         for (ResolvedArtifactResult artifact : getArtifacts().get()) {
             ArtifactId id = ids.get(artifact.getId().getComponentIdentifier());
             File file = artifact.getFile();
-            if (id != null && file.isFile() && file.getName().endsWith(".jar")) jars.putIfAbsent(id, file.toPath());
+            if (id != null && file.isFile() && file.getName().endsWith(".jar")) {
+                jars.computeIfAbsent(id, k -> new ArrayList<>()).add(file.toPath());
+            }
         }
         return jars;
     }
@@ -241,6 +246,16 @@ public abstract class DakAnalyzeTask extends DefaultTask {
             List<String> probeProblems = new ArrayList<>();
             try {
                 probe = ProbeReport.read(file.toPath(), locations::get, probeProblems);
+            } catch (ProbeReport.CaptureFailed failed) {
+                // A context of this build that the probe could not capture: the other contexts are not the whole story.
+                if (!ProbeFreshness.isFresh(modified, failed.capturedAt(), buildStart)) {
+                    stale++;
+                } else if (failed.belongsTo(Path.of(getProjectDirectory().get()))) {
+                    problems.add(failed.getMessage());
+                } else {
+                    getLogger().warn("Skipping probe failure marker with missing or foreign module identity: " + file);
+                }
+                continue;
             } catch (IOException e) {
                 problems.add("Invalid probe report; runtime evidence incomplete");
                 getLogger().warn("Invalid probe report; runtime evidence incomplete");

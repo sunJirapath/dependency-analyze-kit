@@ -37,7 +37,8 @@ import org.springframework.util.MultiValueMap;
 /**
  * Dumps the condition evaluation report and the bean graph of every refreshed context to
  * {@code ${dak.outputDirectory:target/dependency-analyze-kit}/context-<pid>-<n>-<uuid>.json}.
- * Does nothing unless {@code -Ddak.enabled=true}. Never fails the user's tests.
+ * Does nothing unless {@code -Ddak.enabled=true}. Never fails the user's tests: a context it cannot capture leaves a
+ * {@code "probeFailed":true} marker under the same naming instead, which makes the analysis incomplete.
  */
 public class ProbeInitializer implements ApplicationContextInitializer<ConfigurableApplicationContext> {
 
@@ -60,9 +61,31 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
                     dump(context);
                 } catch (Exception | LinkageError e) {
                     System.err.println("[dependency-analyze-kit] probe failed; runtime evidence unavailable");
+                    markFailed();
                 }
             }
         });
+    }
+
+    /**
+     * Leaves a marker in place of the context that could not be captured, so the analysis reports incomplete
+     * evidence instead of trusting the contexts that were captured. It carries no exception text or context ID.
+     * Best effort: a marker that cannot be written leaves only the warning above.
+     */
+    private static void markFailed() {
+        try {
+            Path userDir = Path.of(System.getProperty("user.dir"));
+            String projectDirectory;
+            try {
+                projectDirectory = userDir.toRealPath().toString();
+            } catch (Exception e) {
+                projectDirectory = userDir.toAbsolutePath().normalize().toString();
+            }
+            write(new Json().open('{').field("probeFailed").raw("true").field("projectDirectory").str(projectDirectory)
+                    .field("capturedAt").raw(Long.toString(System.currentTimeMillis())).close('}').toString());
+        } catch (Exception | LinkageError ignored) {
+            // ponytail: never fail the user's tests; the console warning remains
+        }
     }
 
     private static void dump(ConfigurableApplicationContext context) throws Exception {
@@ -148,7 +171,11 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
             json.close('}');
         }
         json.close(']').close('}');
+        write(json.toString());
+    }
 
+    /** Publishes one report atomically under a fresh name; never follows a linked output directory. */
+    private static void write(String content) throws java.io.IOException {
         Path dir = Path.of(System.getProperty("dak.outputDirectory", "target/dependency-analyze-kit"));
         Path tempRoot = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath().normalize();
         for (Path p = dir.toAbsolutePath(); p != null; p = p.getParent()) {
@@ -159,7 +186,7 @@ public class ProbeInitializer implements ApplicationContextInitializer<Configura
         Files.createDirectories(dir);
         Path temporary = Files.createTempFile(dir, ".dak-", ".tmp");
         try {
-            Files.writeString(temporary, json.toString());
+            Files.writeString(temporary, content);
             Files.move(temporary, dir.resolve("context-" + ProcessHandle.current().pid() + "-"
                     + COUNTER.incrementAndGet() + "-" + UUID.randomUUID() + ".json"), StandardCopyOption.ATOMIC_MOVE);
         } finally {

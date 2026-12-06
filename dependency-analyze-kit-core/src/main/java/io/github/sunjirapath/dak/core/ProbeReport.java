@@ -92,7 +92,14 @@ public record ProbeReport(String id, boolean fullAutoConfig, List<String> profil
                 }
                 if (parser.nextToken() != null) throw new IOException("Trailing probe data");
             }
-            return decode(JSON.std.mapFrom(data), locate, problems);
+            Map<String, Object> m = JSON.std.mapFrom(data);
+            if (Boolean.TRUE.equals(m.get("probeFailed"))) {
+                throw new CaptureFailed(m.get("projectDirectory") instanceof String dir ? dir : null,
+                        m.get("capturedAt") instanceof Number time ? time.longValue() : 0L);
+            }
+            return decode(m, locate, problems);
+        } catch (CaptureFailed e) {
+            throw e;
         } catch (RuntimeException | IOException e) {
             // Parser exceptions can contain source excerpts, including credentials.
             throw new IOException("Invalid probe report (JSON, schema or field types)");
@@ -147,12 +154,40 @@ public record ProbeReport(String id, boolean fullAutoConfig, List<String> profil
 
     /** Missing identity (including older probe versions) cannot establish which module produced evidence. */
     public boolean belongsTo(Path project) {
+        return belongsTo(projectDirectory, capturedAt, project);
+    }
+
+    private static boolean belongsTo(String projectDirectory, long capturedAt, Path project) {
         if (projectDirectory == null || projectDirectory.isBlank() || capturedAt > System.currentTimeMillis()) return false;
         try {
             Path producer = Path.of(projectDirectory);
             return producer.isAbsolute() && location(producer).equals(location(project));
         } catch (java.nio.file.InvalidPathException e) {
             return false;
+        }
+    }
+
+    /**
+     * A marker the probe leaves when it could not capture a context: that context's evidence is missing, so the
+     * analysis is incomplete however many other contexts were captured. It carries no context ID or error text.
+     */
+    public static final class CaptureFailed extends IOException {
+        private final String projectDirectory;
+        private final long capturedAt;
+
+        CaptureFailed(String projectDirectory, long capturedAt) {
+            super("Probe capture failed; runtime evidence incomplete");
+            this.projectDirectory = projectDirectory;
+            this.capturedAt = capturedAt;
+        }
+
+        public long capturedAt() {
+            return capturedAt;
+        }
+
+        /** Same identity rule as {@link ProbeReport#belongsTo}: a marker from another module is not this one's. */
+        public boolean belongsTo(Path project) {
+            return ProbeReport.belongsTo(projectDirectory, capturedAt, project);
         }
     }
 

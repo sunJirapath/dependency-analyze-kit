@@ -110,12 +110,13 @@ public class AnalyzeMojo extends AbstractMojo {
             for (MavenProject p : session.getAllProjects()) {
                 if (p != project) modules.add(new ArtifactId(p.getGroupId(), p.getArtifactId()));
             }
-            Map<ArtifactId, Path> jars = jars();
-            Map<ArtifactId, Path> declaredJars = new LinkedHashMap<>(jars);
+            Map<ArtifactId, List<Path>> jars = jars();
+            Map<ArtifactId, List<Path>> declaredJars = new LinkedHashMap<>(jars);
             declaredJars.keySet().retainAll(declared.stream().map(Classifier.Declared::id).toList());
-            List<Classifier.Result> results = new Classifier(ignored, sideEffectStarters, modules)
-                    .classify(declared, Classifier.owners(closures(), scoped("test"), scoped("runtime")), bytecode(jars), probes,
-                            analysisProblems, DynamicRegistrations.scan(declaredJars));
+            Classifier.Analysis analysis = new Classifier(ignored, sideEffectStarters, modules)
+                    .analyze(declared, owners(project.getDependencies(), closures()), bytecode(jars), probes,
+                            analysisProblems, DynamicRegistrations.scanAll(declaredJars));
+            List<Classifier.Result> results = analysis.results();
 
             Reports.table(results).lines().forEach(getLog()::info);
             // A reactor may use one absolute output directory; never overwrite another module's report.
@@ -123,11 +124,11 @@ public class AnalyzeMojo extends AbstractMojo {
                     ? moduleReportDirectory(outputDirectory.toPath(), project.getGroupId(), project.getArtifactId()).toFile()
                     : outputDirectory;
             File report = new File(reportDirectory, "report.json");
-            Reports.write(report.toPath(), Reports.json(results, probes, analysisProblems));
+            Reports.write(report.toPath(), Reports.json(results, probes, analysis.problems()));
             getLog().info("Report: " + report + " (" + probes.size() + " probe report(s))");
 
             long unused = results.stream().filter(r -> r.verdict() == Verdict.UNUSED_CANDIDATE).count();
-            if (failOnUnused && !Reports.incompleteReasons(results, probes, analysisProblems).isEmpty()) {
+            if (failOnUnused && !Reports.incompleteReasons(results, probes, analysis.problems()).isEmpty()) {
                 throw new MojoFailureException("Incomplete dependency analysis: current full-context probe evidence required; see " + report);
             }
             if (failOnUnused && unused > 0) {
@@ -147,7 +148,7 @@ public class AnalyzeMojo extends AbstractMojo {
     }
 
     /** Artifacts referenced from project classes (main and test), with the referenced class names. */
-    private Map<ArtifactId, Set<String>> bytecode(Map<ArtifactId, Path> jars) throws ProjectDependencyAnalyzerException, IOException {
+    private Map<ArtifactId, Set<String>> bytecode(Map<ArtifactId, List<Path>> jars) throws ProjectDependencyAnalyzerException, IOException {
         ProjectDependencyAnalysis analysis = analyzer.analyze(project, null);
         Map<ArtifactId, Set<String>> out = new HashMap<>();
         for (Map<Artifact, Set<DependencyUsage>> m : List.of(analysis.getUsedDeclaredArtifactsWithUsages(),
@@ -173,34 +174,36 @@ public class AnalyzeMojo extends AbstractMojo {
      * Annotations such as {@code @EnableFeignClients} are starter usage even though they are not instructions in a
      * method body, and therefore are not always reported by the default analyzer.
      */
-    private Map<ArtifactId, Set<String>> annotationReferences(Set<String> attributed, Map<ArtifactId, Path> jars) throws IOException {
+    private Map<ArtifactId, Set<String>> annotationReferences(Set<String> attributed, Map<ArtifactId, List<Path>> jars) throws IOException {
         Set<String> references = ClassReferenceScanner.scan(List.of(
                 Path.of(project.getBuild().getOutputDirectory()), Path.of(project.getBuild().getTestOutputDirectory())));
         references.removeAll(attributed);
-        return ClassReferenceScanner.owners(references, jars);
+        return ClassReferenceScanner.ownersAll(references, jars);
     }
 
-    private Map<ArtifactId, Path> jars() {
-        Map<ArtifactId, Path> jars = new LinkedHashMap<>();
+    /** Every resolved jar of each dependency: one declared with several classifiers (e.g. its test-jar) has several. */
+    private Map<ArtifactId, List<Path>> jars() {
+        Map<ArtifactId, List<Path>> jars = new LinkedHashMap<>();
         for (Artifact artifact : project.getArtifacts()) {
             File file = artifact.getFile();
             if (file != null && file.isFile() && file.getName().endsWith(".jar")) {
-                jars.putIfAbsent(id(artifact), file.toPath());
+                jars.computeIfAbsent(id(artifact), k -> new ArrayList<>()).add(file.toPath());
             }
         }
         return jars;
     }
 
     /**
-     * Each declared dependency's own transitive closure, collected separately so that an artifact reachable
-     * from two declared dependencies is seen under both (a single conflict-resolved tree keeps only one path).
+     * Each declaration's own transitive closure, in the order of {@code project.getDependencies()}, collected
+     * separately so that an artifact reachable from two declared dependencies is seen under both (a single
+     * conflict-resolved tree keeps only one path).
      */
-    private Map<ArtifactId, Set<ArtifactId>> closures() throws MojoExecutionException {
+    private List<Set<ArtifactId>> closures() throws MojoExecutionException {
         ArtifactTypeRegistry types = session.getRepositorySession().getArtifactTypeRegistry();
         List<org.eclipse.aether.graph.Dependency> managed = project.getDependencyManagement() == null ? List.of()
                 : project.getDependencyManagement().getDependencies().stream()
                         .map(d -> RepositoryUtils.toDependency(d, types)).toList();
-        Map<ArtifactId, Set<ArtifactId>> closures = new LinkedHashMap<>();
+        List<Set<ArtifactId>> closures = new ArrayList<>();
         for (Dependency d : project.getDependencies()) {
             CollectRequest request = new CollectRequest()
                     .setRoot(RepositoryUtils.toDependency(d, types))
@@ -215,18 +218,50 @@ public class AnalyzeMojo extends AbstractMojo {
                 getLog().warn("Partial dependency graph for " + d.getManagementKey() + ": " + e.getMessage());
                 root = e.getResult().getRoot();
             }
-            Set<ArtifactId> closure = closures.computeIfAbsent(new ArtifactId(d.getGroupId(), d.getArtifactId()),
-                    k -> new HashSet<>());
+            Set<ArtifactId> closure = new HashSet<>();
             collect(root, closure);
+            closures.add(closure);
         }
         return closures;
     }
 
-    private Set<ArtifactId> scoped(String scope) {
-        Set<ArtifactId> out = new HashSet<>();
-        project.getDependencies().stream().filter(d -> scope.equals(d.getScope()))
-                .forEach(d -> out.add(new ArtifactId(d.getGroupId(), d.getArtifactId())));
-        return out;
+    /**
+     * Owners of the artifacts the declarations reach ({@link Classifier#owners}). Every owner found with each
+     * dependency's scope taken from all of its declarations (a dependency declared test anywhere counts as test) is
+     * kept. Artifacts that rule leaves without an owner are then given one with each claim scoped by the declaration
+     * that makes it: a module declared compile and again as its test-jar claims what its compile declaration reaches
+     * as compile and what only its test-jar reaches as test. So a second declaration only adds owners, never moves or
+     * removes one.
+     *
+     * @param closures each declaration's closure, in the order of {@code declarations}
+     */
+    static Map<ArtifactId, ArtifactId> owners(List<Dependency> declarations, List<Set<ArtifactId>> closures) {
+        Map<ArtifactId, Set<ArtifactId>> reached = new LinkedHashMap<>();
+        Map<ArtifactId, Map<ArtifactId, Integer>> claims = new HashMap<>();
+        Set<ArtifactId> test = new HashSet<>();
+        Set<ArtifactId> runtime = new HashSet<>();
+        for (int i = 0; i < declarations.size(); i++) {
+            Dependency d = declarations.get(i);
+            ArtifactId id = new ArtifactId(d.getGroupId(), d.getArtifactId());
+            reached.computeIfAbsent(id, k -> new HashSet<>()).addAll(closures.get(i));
+            Map<ArtifactId, Integer> scopes = claims.computeIfAbsent(id, k -> new HashMap<>());
+            closures.get(i).forEach(a -> scopes.merge(a, breadth(d.getScope()), Math::max));
+            if ("test".equals(d.getScope())) {
+                test.add(id);
+            }
+            if ("runtime".equals(d.getScope())) {
+                runtime.add(id);
+            }
+        }
+        Map<ArtifactId, ArtifactId> owners = new HashMap<>(
+                Classifier.owners(reached, (d, a) -> claims.get(d).get(a) == 0, (d, a) -> claims.get(d).get(a) == 1));
+        owners.putAll(Classifier.owners(reached, test, runtime));
+        return owners;
+    }
+
+    /** test, then runtime, then everything the main code compiles against (compile, provided, system). */
+    private static int breadth(String scope) {
+        return "test".equals(scope) ? 0 : "runtime".equals(scope) ? 1 : 2;
     }
 
     private static void collect(DependencyNode node, Set<ArtifactId> into) {
@@ -265,6 +300,18 @@ public class AnalyzeMojo extends AbstractMojo {
                 ProbeReport probe;
                 try {
                     probe = ProbeReport.read(f.toPath(), locations::get, analysisProblems);
+                } catch (ProbeReport.CaptureFailed failed) {
+                    // A context of this build that the probe could not capture: the other contexts are not the whole story.
+                    if (!failed.belongsTo(project.getBasedir().toPath())) {
+                        getLog().warn("Skipping probe failure marker with missing or foreign module identity: " + f);
+                    } else if (failed.capturedAt() < since) {
+                        stale++;
+                        getLog().debug("Skipping probe failure marker from before this build: " + f);
+                    } else {
+                        analysisProblems.add(failed.getMessage());
+                        getLog().warn(failed.getMessage());
+                    }
+                    continue;
                 } catch (IOException e) {
                     analysisProblems.add("Invalid probe report; runtime evidence incomplete");
                     getLog().warn("Invalid probe report; runtime evidence incomplete");

@@ -214,7 +214,7 @@ previously captured files/logs may contain raw messages.
 |---|---|---|
 | `USED_BYTECODE` | Project classes reference the dependency's jar, or a jar only it brings in. | Keep it. |
 | `USED_BEAN` | A bean from it (or from a jar only it brings in) is injected into your beans, is a non-framework startup runner/listener, or is injected into one of those or into a Flyway/Liquibase migration. | Keep it. |
-| `USED_AUTOCONFIG` | One of its auto-configurations matched, and it is a side-effect starter: actuator, security, template engines, web-services, cache, validation, AOP/AspectJ, Resilience4j, Spring Cloud Stream binders, Micrometer registries and tracing bridges, OpenTelemetry, OAuth2 resource server, springdoc, H2 console, properties migrator, Jackson XML/Kotlin modules, Jetty HTTP/2, Caffeine and Feign HTTP clients, plus your `sideEffectStarters`. | Keep it. |
+| `USED_AUTOCONFIG` | One of its auto-configurations matched, and it is a side-effect starter: actuator, security, template engines, web-services, cache, validation, AOP/AspectJ, Resilience4j, Spring Cloud Stream binders, Micrometer registries and tracing bridges, OpenTelemetry, OAuth2 resource server, springdoc, H2 console, Jackson XML, Caffeine and Feign HTTP clients, Zipkin reporters, Spring Cloud Config/Eureka/circuit-breaker starters, the web starters and embedded servers, plus your `sideEffectStarters`. | Keep it. |
 | `UNUSED_CANDIDATE` | No usage evidence or retention rule applies, in at least one full (non-slice) test context. This is a candidate, not proof. | Review it before removal, then run the tests. Reflection-only use needs `ignored` (see [Known gaps](#known-gaps)). |
 | `IGNORED` | It would be unused or unknown, but it is on the built-in or configured ignore list. | Nothing. |
 | `UNKNOWN` | Missing/incomplete runtime evidence, unresolved reached bean locations, dynamic registrations, or test/provided scope prevents an unused verdict. | Retain it; review the summary and probe coverage. |
@@ -280,12 +280,15 @@ commons-io:commons-io                         UNUSED_CANDIDATE  no bytecode refe
 mvn verify -Ddak.enabled=true -Ddak.failOnUnused=true
 ```
 
-Or set it permanently in the POM (see [Configuration](#configuration)).
+Or set it permanently in the POM (see [Configuration](#configuration)). A value written in the POM wins over
+`-D`: if the plugin's `<configuration>` says `<failOnUnused>false</failOnUnused>`, `-Ddak.failOnUnused=true` does
+nothing. Leave `failOnUnused` out of the POM when CI should decide.
 
 #### Run once per profile
 
 Conditions depend on profiles and properties. Give each profile its own output directory, because the probe and
-the goal both read `dak.outputDirectory`:
+the goal both read `dak.outputDirectory` (if the POM sets `<outputDirectory>`, that value still decides where
+`report.json` goes, so each run overwrites it; see [Configuration](#configuration)):
 
 ```bash
 mvn verify -Ddak.enabled=true -Dspring.profiles.active=prod -Ddak.outputDirectory=target/dak-prod
@@ -329,14 +332,20 @@ each module's report. Runtime probe files can share that directory; only current
 | `ignored` | – | `groupId:artifactId` patterns, `*` wildcard. |
 | `sideEffectStarters` | – | Extra starters whose matched auto-configuration counts as usage. |
 | `includeTestScope` (`dak.includeTestScope`) | `false` | Also report test-scope dependencies. |
-| `outputDirectory` (`dak.outputDirectory`) | `${project.build.directory}/dependency-analyze-kit` | Report base directory (reactors add `<groupId>/<artifactId>/`). `-Ddak.outputDirectory=...` overrides both probe and report directories. |
+| `outputDirectory` (`dak.outputDirectory`) | `${project.build.directory}/dependency-analyze-kit` | Report base directory (reactors add `<groupId>/<artifactId>/`). `-Ddak.outputDirectory=...` moves both the probe files and the report, unless the POM sets `<outputDirectory>`: then the report stays there and only the probe files move. |
 | `skip` (`dak.skip`) | `false` | |
+
+**Precedence:** as for any Maven plugin, a value written in the plugin's `<configuration>` wins over a `-D` user
+property. `<failOnUnused>false</failOnUnused>` in the POM makes `-Ddak.failOnUnused=true` do nothing, and an
+`<outputDirectory>` in the POM keeps `report.json` there even when `-Ddak.outputDirectory=...` is passed. Leave a
+parameter out of the POM if the command line or CI should control it
+([`pom-literal-precedence`](dependency-analyze-kit-maven-plugin/src/it/pom-literal-precedence) checks both cases).
 
 The probe writes under `${basedir}/target/dependency-analyze-kit` by default. The goal reads from that
 same directory even if `<build><directory>` or the plugin's XML `<outputDirectory>` selects a different
 destination for `report.json`. To relocate both the runtime evidence and the final report, pass
-`-Ddak.outputDirectory=...`; Surefire forwards the property to the test JVM. No lifecycle or test-runner
-configuration change is needed for custom Maven build directories.
+`-Ddak.outputDirectory=...` and leave `<outputDirectory>` out of the POM; Surefire forwards the property to the
+test JVM. No lifecycle or test-runner configuration change is needed for custom Maven build directories.
 
 ```xml
 <plugin>
@@ -349,6 +358,7 @@ configuration change is needed for custom Maven build directories.
     </execution>
   </executions>
   <configuration>
+    <!-- a POM value beats -Ddak.failOnUnused; leave it out to decide on the command line -->
     <failOnUnused>true</failOnUnused>
     <ignored>
       <!-- used only through ServiceLoader in production -->
@@ -365,10 +375,16 @@ configuration change is needed for custom Maven build directories.
 
 ### Known gaps
 
-- **Jar registrations retain dependencies.** A declared dependency's own jar containing a non-empty
-  `META-INF/services/*` file is retained as `UNKNOWN` unless stronger usage evidence exists. `META-INF/spring.factories`
-  and `META-INF/spring/*.imports` also retain it unless the probe has matched or unmatched auto-config evidence for
-  that artifact. Transitive jars do not trigger this rule for their owner. Unreadable or unsafe declared jars retain too.
+- **Jar registrations retain dependencies.** A declared dependency is retained as `UNKNOWN`, unless stronger usage
+  evidence exists, when one of its own jars (any classifier variant) has a non-empty `META-INF/services/*` file or a
+  `META-INF/spring.factories` with entries other than `EnableAutoConfiguration` (application listeners,
+  `EnvironmentPostProcessor`s, failure analyzers and so on). Auto-configuration registrations alone
+  (`EnableAutoConfiguration` entries, `META-INF/spring/*.imports`) retain it only until the probe has matched or
+  unmatched auto-config evidence for that artifact. Unreadable or unsafe declared jars retain too.
+- **Registrations in transitive jars do not retain their owner.** Only the declared dependency's own jars are
+  checked. A wrapper whose transitive jar supplies the only `ServiceLoader` provider (or listener) the application
+  uses can therefore become `UNUSED_CANDIDATE` while the application still needs it. Before removing a candidate,
+  check whether it brings in such a provider; add it to `ignored` if it does.
 - **Startup runners/listeners count as usage.** Beans implementing `ApplicationRunner`, `CommandLineRunner` or
   `ApplicationListener` credit their artifacts even without an injection consumer, and so do the beans injected
   into them (`used by startup bean '...'`). Beans whose class names start with `org.springframework.` and beans
@@ -376,13 +392,22 @@ configuration change is needed for custom Maven build directories.
   taken through an `ObjectProvider`, so the probe links each Flyway/Liquibase bean to every `DataSource` bean itself;
   other `ObjectProvider`-only consumers, `SmartLifecycle` beans, `@Scheduled`/`@EventListener` methods and a
   `DataSource` whose type is unknown until it is created are still not followed.
+- **Singletons registered without a bean definition are invisible.** The probe reads bean definitions, so an
+  object a library registers with `registerSingleton` is not captured: an injection of it gives its dependency no
+  bean credit, and that dependency can become `UNUSED_CANDIDATE`. Add a dependency used only that way to `ignored`.
+- **A failed capture makes the analysis incomplete.** If the probe cannot capture a context, it prints a warning and
+  leaves a failure marker (no error details) in the probe directory. The goal and the Gradle task then report the
+  analysis `INCOMPLETE`, turn would-be candidates into `UNKNOWN`, and `failOnUnused` fails. Markers from another
+  module or an earlier build are skipped like stale probe files.
 - **Scope and location limits retain dependencies.** Test/provided declarations never become `UNUSED_CANDIDATE`;
   runtime declarations remain reportable. An unresolved location on a reached dependency bean, project-module root
   or factory-product root makes otherwise unused dependencies `UNKNOWN`. Unreached probe-only beans do not.
 - **No class-loading or JFR tracing.** Reflection-only or template-only usage (e.g. a Thymeleaf view) still needs
   `ignored`; `UNUSED_CANDIDATE` cannot prove such usage absent. Registrations do not prove that a provider ran. The
   built-in ignore list covers JDBC drivers, logging backends and bridges, annotation processors, devtools,
-  docker-compose, ehcache (JCache), commons-pool2 and feign-micrometer. Feign's per-client contexts are not probed either.
+  docker-compose, ehcache (JCache), commons-pool2, feign-micrometer, the properties migrator, Kotlin support
+  (`jackson-module-kotlin`, `kotlin-reflect`) and Jetty HTTP/2 and ALPN modules, among others. Feign's per-client
+  contexts are not probed either.
 - **Startup migrations need manual review.** `flyway-core`, `liquibase-core`, `spring-boot-starter-flyway` and
   `spring-boot-starter-liquibase` are conservatively ignored when no stronger usage evidence exists. They can
   perform migrations without an application bean consumer. This suppression does not prove a migration ran;
@@ -400,7 +425,12 @@ configuration change is needed for custom Maven build directories.
   `spring-boot-starter-test` doesn't hide `spring-boot-starter`. And a starter owns the Boot module it is named
   after: `spring-boot-starter-X` owns `spring-boot-X` even when a library also pulls that module in.
 - **Dependencies are identified by `groupId:artifactId`.** A dependency declared twice with different classifiers
-  (e.g. a module and its `test-jar`) is analyzed as one.
+  (e.g. a module and its `test-jar`) is analyzed as one: classes and registrations found in any of its jars count,
+  except that a class another dependency's first jar also holds stays with that dependency. In Maven, a dependency
+  declared `test` anywhere still counts as test-scoped, and every owner that rule finds is kept. An artifact it
+  leaves without an owner is then judged by the declaration that reaches it: what the compile declaration reaches
+  is a main-scope claim and what only the `test-jar` reaches is a test-scope claim, so a `test-jar` no longer
+  leaves the module's compile artifacts without an owner.
 - **Class metadata scanning:** missing output directories are optional; malformed metadata is an analysis error.
   Multi-release jar ownership uses the build JVM's version, which should match the test JVM for representative evidence.
 - **Maven 4** passes in CI on 4.0.0-rc-7. That job doesn't block the build until Maven 4 reaches GA.
@@ -433,6 +463,7 @@ The Maven integration tests use Boot 3.5.16, plus one on Boot 4.1.1:
 | `shared-reactor-output` | Two applications share an absolute probe directory; the skipped module rejects the other's evidence and reports stay separate. |
 | `flyway-migration` / `liquibase-migration` | Startup migrations create a schema without application bean consumers; the migration dependency is retained and the JDBC starter is `USED_BEAN` through the migration, with `failOnUnused` on. |
 | `fail-on-unused` | `failOnUnused` and `ignored`. |
+| `pom-literal-precedence` | POM values for `failOnUnused` and `outputDirectory` win over `-D`; the probe directory still follows `-Ddak.outputDirectory`. |
 | `multi-module` | A reactor sibling dependency. |
 
 The first run fills an isolated repository under `target/local-repo`, which can take several minutes.
@@ -502,8 +533,9 @@ One-time setup (repository secrets):
 | `GPG_PRIVATE_KEY` | `gpg --armor --export-secret-keys <KEY_ID>` of a key whose public part is on `keyserver.ubuntu.com`. |
 | `GPG_PASSPHRASE` | That key's passphrase. |
 
-To release, push a tag such as `v0.1.0`. The workflow sets that version, runs the full build, signs the
-artifacts and uploads them. The deployment then waits at https://central.sonatype.com/publishing until you
+To release, push a tag such as `v0.2.0`; the workflow accepts only `vX.Y.Z` tags. It first runs the Gradle
+integration tests (Boot 3.5.16 and 4.0.8, Java 17 and 21) in a job without secrets, then sets that version, runs
+the full build, signs the artifacts and uploads them. Its actions are pinned to commit SHAs. The deployment then waits at https://central.sonatype.com/publishing until you
 press **Publish**. A published version can never be changed or deleted.
 
 Every push also runs a `release-dry-run` CI job that builds the sources and javadoc jars without signing.
@@ -538,6 +570,9 @@ mvn verify -Ddak.enabled=true
 
 probe จะทำงานเฉพาะเมื่อใส่ `-Ddak.enabled=true` จากนั้น goal `analyze` จะพิมพ์ตารางผลลัพธ์และเขียน
 `target/dependency-analyze-kit/report.json` ถ้าต้องการให้ CI fail เมื่อเจอ dependency ที่ไม่ได้ใช้ ให้เพิ่ม `-Ddak.failOnUnused=true`
+แต่ค่าที่เขียนไว้ใน `<configuration>` ของ POM จะชนะ `-D` เสมอ: ถ้า POM มี `<failOnUnused>false</failOnUnused>` ค่า `-D` จะไม่มีผล
+และถ้า POM มี `<outputDirectory>` ไฟล์ `report.json` จะอยู่ที่นั่นแม้ส่ง `-Ddak.outputDirectory` (ไฟล์ probe ยังย้ายตาม `-D`)
+ถ้าต้องการให้ CI เป็นคนกำหนด ให้เอาค่านั้นออกจาก POM
 
 เมื่อเปิด `failOnUnused` จะ fail ด้วยหากเป็น `UNKNOWN` หรือไม่มีหลักฐาน full context ของการรันปัจจุบัน
 
@@ -556,13 +591,25 @@ auto-config ที่ match อย่างเดียว **ไม่นับ*
 
 ### ข้อจำกัดสำคัญ
 
-- jar ของ dependency ที่ประกาศเองซึ่งมี `META-INF/services/*` ที่ไม่ว่างจะถูกเก็บไว้ เช่นเดียวกับ `spring.factories`/`spring/*.imports`
-  ที่ยังไม่มีหลักฐาน auto-config matched/unmatched; ไม่ใช้กฎนี้กับ jar ทางอ้อม และ jar ที่อ่านไม่ได้จะถูกเก็บไว้
+- jar ของ dependency ที่ประกาศเอง (ทุก classifier) ซึ่งมี `META-INF/services/*` ที่ไม่ว่าง หรือ `spring.factories` ที่มี entry อื่นนอกจาก
+  `EnableAutoConfiguration` (เช่น listener, `EnvironmentPostProcessor`) จะถูกเก็บไว้เสมอ; ส่วน auto-config registration อย่างเดียว
+  (`EnableAutoConfiguration`, `spring/*.imports`) ถูกเก็บไว้จนกว่าจะมีหลักฐาน auto-config matched/unmatched และ jar ที่อ่านไม่ได้จะถูกเก็บไว้
+- กฎนี้ไม่ใช้กับ jar ทางอ้อม: wrapper ที่ jar ทางอ้อมของมันเป็น `ServiceLoader` provider ตัวเดียวที่แอปใช้ อาจเป็น `UNUSED_CANDIDATE`
+  ทั้งที่ยังจำเป็น ให้ตรวจก่อนลบ และใส่ใน `ignored` ถ้าใช่
+- object ที่ library ลงทะเบียนด้วย `registerSingleton` (ไม่มี bean definition) probe มองไม่เห็น dependency ที่ใช้แบบนี้อย่างเดียว
+  อาจเป็น `UNUSED_CANDIDATE` ให้ใส่ใน `ignored`
+- ถ้า probe เก็บ context ใดไม่ได้ จะทิ้ง marker ไว้ (ไม่มีรายละเอียด error) และผลวิเคราะห์จะเป็น `INCOMPLETE` ตัวที่จะเป็น candidate
+  กลายเป็น `UNKNOWN` และ `failOnUnused` จะ fail
 - startup runner/listener ที่ไม่ใช่คลาสภายใน Spring นับว่าใช้ แม้ไม่มี bean อื่น inject และ bean ที่ถูก inject เข้าไปก็นับด้วย;
   ไม่รวม Lifecycle/SmartLifecycle อย่างเดียว probe เชื่อม bean ของ Flyway/Liquibase กับ `DataSource` ทุกตัวให้ เพราะ Spring
   ไม่บันทึกการรับผ่าน `ObjectProvider` ดังนั้น JDBC starter ของ service ที่มีแค่ migration จึงเป็น `USED_BEAN` โดยไม่ต้องใส่ `ignored`
 - scope test/provided ไม่เป็น `UNUSED_CANDIDATE` แต่ runtime ยังรายงานได้; location ที่แมปไม่ได้ของ bean ที่เข้าถึงจากโปรเจกต์ทำให้เก็บไว้
   ส่วน bean ที่ไม่ถูกเข้าถึงไม่กระทบ dependency อื่น
+- dependency เดียวกันที่ประกาศหลาย classifier (เช่น module กับ `test-jar`) นับเป็นตัวเดียว: class ใน jar ไหนก็นับ
+  ยกเว้น class ที่ jar แรกของ dependency อื่นมีอยู่แล้ว ใน Maven dependency ที่ประกาศ `test` ที่ไหนก็ยังนับเป็น test scope
+  และเจ้าของที่กฎนี้หาได้จะคงไว้ ส่วน artifact ที่กฎนี้หาเจ้าของไม่ได้จะดูจากการประกาศที่ดึงมันมา: สิ่งที่การประกาศแบบ compile
+  ดึงมานับเป็น main scope ส่วนสิ่งที่มีแค่ `test-jar` ดึงมานับเป็น test scope ดังนั้น `test-jar` จึงไม่ทำให้ artifact
+  ฝั่ง compile ของ module ไม่มีเจ้าของอีกต่อไป
 - reflection หรือ template อย่างเดียวยังต้องใส่ `ignored`; `UNUSED_CANDIDATE` เป็นเพียงตัวเลือกให้ตรวจ ไม่ใช่ข้อพิสูจน์ว่าไม่ใช้
 - หลักฐานครอบคลุมเฉพาะสิ่งที่เทสต์รันถึง ผลขึ้นกับ profile และ property ให้รันแยกทีละ profile
 - artifact ที่ starter หลายตัวใช้ร่วมกันจะไม่นับให้ใครเลย ยกเว้นตัวที่ตัวอื่นทุกตัวดึงเข้ามาทั้งก้อน รายละเอียดดู [Known gaps](#known-gaps)
