@@ -5,7 +5,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-Everything here is on `main` (`0.2.0-SNAPSHOT`) and not released yet.
+## [0.2.0] - 2026-12-06
 
 ### Upgrade notes from 0.1.0
 
@@ -14,6 +14,13 @@ Everything here is on `main` (`0.2.0-SNAPSHOT`) and not released yet.
   slice tests only, or only probe files from an earlier build), a probe capture failure, or an analysis error.
   A build that passed with `-Ddak.failOnUnused=true` can now fail. Run once without the gate and read
   `analysis.reasons` in `report.json`.
+- **More dependencies are `UNKNOWN` instead of `UNUSED_CANDIDATE`.** A dependency is retained as `UNKNOWN` when it
+  is declared `test` or `provided` and has no usage evidence, when one of its own jars (any classifier) has a
+  non-empty `META-INF/services/*` file, or when its `spring.factories` has entries other than
+  `EnableAutoConfiguration` (listeners, `EnvironmentPostProcessor`s, failure analyzers). Auto-configuration
+  registrations (`EnableAutoConfiguration`, `META-INF/spring/*.imports`) retain it only until the probe has matched or
+  unmatched auto-config evidence for that artifact. Together with the stricter gate above, an `UNKNOWN` verdict now
+  fails `failOnUnused`.
 - **`report.json` has a versioned envelope.** The top level is now `schemaVersion` (`1`), `tool` (`name`,
   `version`), `analysis` (`status` `COMPLETE` or `INCOMPLETE`, `reasons`), `probeReports`, `contexts` and
   `dependencies`. 0.1.0 had only `probeReports` and `dependencies`. Dependencies, evidence and contexts are sorted.
@@ -40,7 +47,16 @@ Everything here is on `main` (`0.2.0-SNAPSHOT`) and not released yet.
 - A failed probe capture leaves a marker without error details; the analysis is then `INCOMPLETE`, also when the
   marker's capture time is ahead of the build's clock.
 - `spring.factories` entries other than `EnableAutoConfiguration` (listeners, `EnvironmentPostProcessor`s and so
-  on) always retain their dependency; auto-configuration registrations alone still give way to auto-config evidence.
+  on) keep their dependency `UNKNOWN`, unless stronger usage evidence exists; auto-configuration registrations alone
+  still give way to auto-config evidence.
+- Gradle: stale probe files are rejected (modification time and `capturedAt` must be at or after the build's start);
+  `dak.outputDirectory` must be strictly inside the build directory, and an unsafe path fails before anything is
+  deleted or written; scopes the Gradle report cannot judge (`compileOnly`, local `files(...)`) make the analysis
+  `INCOMPLETE`; dependency constraint edges are not reported as dependencies.
+- Input limits: class and probe files over 16 MiB, jars over 256 MiB or with more than 100,000 entries, and a scan
+  over 100,000 paths are rejected, and malformed class files are an analysis error, never zero usage.
+- `scripts/verify_real_projects.py` (with unit tests) builds real Maven and Gradle projects with the plugin and checks
+  the reports; it is a development tool and is not part of any released artifact.
 - Release workflow: tags must be `vX.Y.Z`; the Gradle integration tests run first, in a job without secrets;
   actions are pinned to commit SHAs, the versions plugin to 2.25.3, and the token is read-only. The job that holds
   the signing key restores no dependency cache.
@@ -54,7 +70,8 @@ Everything here is on `main` (`0.2.0-SNAPSHOT`) and not released yet.
   the declaration that reaches them.
 - Problems found while reading bean evidence (an unresolved location on a reached bean) now appear in
   `analysis.reasons` and fail the gate, even when every dependency has other usage evidence.
-- Nested `report.json` objects keep a fixed key order, so equal analyses give equal bytes.
+- Nested `report.json` objects keep a fixed key order, so equal analyses give equal bytes, and verdict summaries no
+  longer depend on the order evidence was read.
 - More starters and libraries are recognized as used or ignored (embedded servers, web starters, Spring Cloud
   clients, tracing bridges, Kotlin support, SPI plugins); see the README's verdict table.
 
@@ -70,5 +87,6 @@ Everything here is on `main` (`0.2.0-SNAPSHOT`) and not released yet.
 First release on Maven Central: the Maven plugin (`dependency-analyze-kit-maven-plugin`) and the Spring probe
 (`dependency-analyze-kit-spring-probe`), with integration tests on Spring Boot 3.5.16 and 4.1.1.
 
-[Unreleased]: https://github.com/sunJirapath/dependency-analyze-kit/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/sunJirapath/dependency-analyze-kit/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/sunJirapath/dependency-analyze-kit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sunJirapath/dependency-analyze-kit/tree/v0.1.0
