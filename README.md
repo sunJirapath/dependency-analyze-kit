@@ -27,11 +27,10 @@ Background and design decisions: [docs/research.md](docs/research.md). ตรว
 
 ### Install
 
-Latest release on Maven Central: **0.1.0**. Group `io.github.sunjirapath`, artifacts
-`dependency-analyze-kit-maven-plugin` and `dependency-analyze-kit-spring-probe`. 0.1.0 has no Gradle plugin.
-This README describes `main`, whose version is `0.2.0` (not published to Maven Central yet), which differs from 0.1.0:
-the Gradle plugin, a versioned `report.json`, per-module report paths in a reactor, and a stricter `failOnUnused`.
-Upgrade notes are in [CHANGELOG.md](CHANGELOG.md).
+Latest release on Maven Central: **0.2.0**. Group `io.github.sunjirapath`, artifacts
+`dependency-analyze-kit-maven-plugin`, `dependency-analyze-kit-spring-probe` and `dependency-analyze-kit-gradle-plugin`.
+0.1.0 has no Gradle plugin. 0.2.0 differs from 0.1.0: the Gradle plugin, a versioned `report.json`, per-module report
+paths in a reactor, and a stricter `failOnUnused`. Upgrade notes are in [CHANGELOG.md](CHANGELOG.md).
 
 **Tested:** Java 17 and 21; Maven 3.9+ (CI also runs Maven 4.0.0-rc-7); Spring Boot 3.5.16 (Maven and Gradle),
 4.0.8 (Gradle), and 4.1.1 (Maven). Spring Boot 2.x, 3.0-3.4, other 3.5 patch versions, and other 4.x versions are not claimed.
@@ -45,7 +44,7 @@ Add the probe and the plugin to your Spring Boot project:
   <dependency>
     <groupId>io.github.sunjirapath</groupId>
     <artifactId>dependency-analyze-kit-spring-probe</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
     <scope>test</scope>
   </dependency>
 </dependencies>
@@ -55,7 +54,7 @@ Add the probe and the plugin to your Spring Boot project:
     <plugin>
       <groupId>io.github.sunjirapath</groupId>
       <artifactId>dependency-analyze-kit-maven-plugin</artifactId>
-      <version>0.1.0</version>
+      <version>0.2.0</version>
       <executions>
         <execution>
           <goals><goal>analyze</goal></goals>   <!-- runs in the verify phase -->
@@ -72,9 +71,8 @@ CI exercises Gradle **9.8.1** on Linux / Java 21. Compiled against Gradle API **
 The minimum supported Gradle version is not established; compilation against 8.11.1 is not a compatibility test.
 Other wrappers and Gradle operating systems remain unverified. Use the CI version for the tested setup.
 
-The Gradle plugin is not published to Maven Central or the Gradle Plugin Portal yet, and 0.1.0 does not include it.
-Until it is published, build `main` with `mvn install -DskipTests -Dinvoker.skip=true`, add `mavenLocal()` to the
-buildscript and project repositories, and use `0.2.0` for both artifacts below. The plugin is applied from the buildscript classpath
+The Gradle plugin is on Maven Central from 0.2.0 (`io.github.sunjirapath:dependency-analyze-kit-gradle-plugin`); 0.1.0
+does not include it. It is not on the Gradle Plugin Portal. Use `0.2.0` for both artifacts below. The plugin is applied from the buildscript classpath
 only: no plugin marker artifact is published, so a `plugins { id("io.github.sunjirapath.dependency-analyze-kit") }`
 block cannot resolve it.
 
@@ -84,7 +82,7 @@ Apply the plugin from a buildscript dependency, then add the probe to the test c
 
 ```kotlin
 buildscript {
-    repositories { mavenLocal(); mavenCentral() } // mavenLocal() until the plugin is published
+    repositories { mavenCentral() }
     dependencies {
         classpath("io.github.sunjirapath:dependency-analyze-kit-gradle-plugin:0.2.0")
     }
@@ -92,7 +90,7 @@ buildscript {
 
 apply(plugin = "io.github.sunjirapath.dependency-analyze-kit")
 
-repositories { mavenLocal(); mavenCentral() }
+repositories { mavenCentral() }
 
 dependencies {
     testImplementation("io.github.sunjirapath:dependency-analyze-kit-spring-probe:0.2.0")
@@ -185,7 +183,7 @@ a web app that also declares Redis and commons-lang3 but never uses them.
 
 Evidence `kind` is one of `BYTECODE`, `BEAN`, `AUTOCONFIG_MATCHED`, `AUTOCONFIG_UNMATCHED` or `IGNORED`.
 
-The versioned envelope applies to this checkout; older releases may have unversioned reports. Consumers must
+The versioned envelope applies to 0.2.0 and later; 0.1.0 reports are unversioned. Consumers must
 check `schemaVersion` and reject unsupported schemas, `analysis.status=INCOMPLETE`, or unavailable provenance
 when gating. `COMPLETE` means no known analysis failure within the documented scope, with current full-context
 evidence and no `UNKNOWN` verdicts; it does not mean every production path is covered or every dependency is used.
@@ -352,7 +350,7 @@ test JVM. No lifecycle or test-runner configuration change is needed for custom 
 <plugin>
   <groupId>io.github.sunjirapath</groupId>
   <artifactId>dependency-analyze-kit-maven-plugin</artifactId>
-  <version>0.1.0</version>
+  <version>0.2.0</version>
   <executions>
     <execution>
       <goals><goal>analyze</goal></goals>
@@ -518,8 +516,8 @@ Bounded readers reject class/probe files over 16 MiB, jars over 256 MiB, manifes
 more than 100,000 scan paths/jar entries, and JSON nesting deeper than 64. Unsupported/oversized inputs
 must fail clearly or make analysis incomplete; these limits have not been calibrated on the real projects.
 
-To try the unpublished `0.2.0` build of `main` in your own project, install it locally with
-`mvn install -DskipTests -Dinvoker.skip=true` and use version `0.2.0`.
+To build the plugins from source instead of using Maven Central, run `mvn install -DskipTests -Dinvoker.skip=true`;
+the artifacts go to your local Maven repository (`mavenLocal()` in Gradle).
 
 #### Releasing
 
@@ -554,11 +552,11 @@ Maven และ Gradle plugins สำหรับหา dependency ที่ไ�
 
 ### ติดตั้ง
 
-release ล่าสุด **0.1.0** บน Maven Central: `io.github.sunjirapath:dependency-analyze-kit-maven-plugin:0.1.0`
-และ `io.github.sunjirapath:dependency-analyze-kit-spring-probe:0.1.0` (ใส่เป็น `test` scope) ดูตัวอย่าง XML ที่ [Install](#install)
-0.1.0 ยังไม่มี Gradle plugin; README นี้อธิบาย `main` (เวอร์ชัน `0.2.0` ยังไม่ได้เผยแพร่บน Maven Central) ซึ่งต่างจาก 0.1.0 (ดูหมายเหตุการอัปเกรดใน [CHANGELOG.md](CHANGELOG.md)) Gradle plugin ยังไม่ได้เผยแพร่บน Maven Central หรือ Gradle Plugin Portal
-ระหว่างนี้ให้ build `main` ด้วย `mvn install -DskipTests -Dinvoker.skip=true` แล้วใช้ `mavenLocal()` กับ `0.2.0`
-และ apply ผ่าน buildscript classpath เท่านั้น (ไม่มี plugin marker จึงใช้บล็อก `plugins { id(...) }` ไม่ได้)
+release ล่าสุด **0.2.0** บน Maven Central: `io.github.sunjirapath:dependency-analyze-kit-maven-plugin:0.2.0`
+และ `io.github.sunjirapath:dependency-analyze-kit-spring-probe:0.2.0` (ใส่เป็น `test` scope) ดูตัวอย่าง XML ที่ [Install](#install)
+0.1.0 ยังไม่มี Gradle plugin; 0.2.0 เพิ่ม Gradle plugin (`io.github.sunjirapath:dependency-analyze-kit-gradle-plugin:0.2.0`) ซึ่งอยู่บน Maven Central แต่ไม่ได้อยู่บน Gradle Plugin Portal
+(ดูหมายเหตุการอัปเกรดจาก 0.1.0 ใน [CHANGELOG.md](CHANGELOG.md)) ให้ใช้ `mavenCentral()` และ apply ผ่าน buildscript classpath เท่านั้น
+(ไม่มี plugin marker จึงใช้บล็อก `plugins { id(...) }` ไม่ได้)
 
 **เวอร์ชันที่ทดสอบ:** Java 17 และ 21, Maven 3.9 ขึ้นไป (ทดสอบ Maven 4.0.0-rc-7 ใน CI ด้วย), Spring Boot 3.5.16 (Maven และ Gradle), 4.0.8 (Gradle) และ 4.1.1 (Maven) ไม่ได้อ้างว่ารองรับ Spring Boot 2.x, 3.0-3.4, patch version อื่นของ 3.5 หรือ version อื่นของ 4.x
 ต้องมี `@SpringBootTest` อย่างน้อยหนึ่งตัว
